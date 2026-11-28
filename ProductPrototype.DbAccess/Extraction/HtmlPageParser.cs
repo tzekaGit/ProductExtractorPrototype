@@ -1,28 +1,45 @@
 using HtmlAgilityPack;
-using System.Text.RegularExpressions;
 
 namespace ProductPrototype.DbAccess.Extraction;
 
-/// <summary>HTML text in, ParsedPage out. No database and no shared state, so it is safe to run in parallel.</summary>
+/// <summary>HTML text in, ProductInfo out. No database and no shared state, so it is safe to run in parallel.</summary>
 public sealed class HtmlPageParser(ExtractionConfig config)
 {
-    private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled);
-
-    public ParsedPage Parse(string html, string source)
+    public ProductInfo Parse(string html, string source)
     {
-        if (html.Contains("class=\"start-tag\"", StringComparison.Ordinal))
-            throw new InvalidDataException("File looks like a browser 'view-source' save. Save the page as 'Webpage, HTML only'.");
+        var doc = new HtmlDoc(html, source, config);
 
-        var doc = new HtmlDocument();
-        doc.LoadHtml(html);
-
-        var xpath = config.GetXPath("ProductTitle");
-        var title = doc.DocumentNode.SelectSingleNode(xpath)
-            ?? throw new InvalidDataException($"Product title not found ({xpath}).");
-
-        var name = Spaces.Replace(HtmlEntity.DeEntitize(title.InnerText), " ").Trim();
+        // 1. Read everything first.
+        var name = doc.Text("ProductTitle")
+            ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
         if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
 
-        return new ParsedPage(source, name, Sku: name.Replace(' ', '_'));
+        var shortDescription = doc.Text("ShortDescription");
+
+        // 2. Then put placeholders into this call's own copy of the page, so FullDescription can be rendered by the store.
+        SetHtml(doc.Node("ProductTitle"), "{product-header-title}");
+        SetHtml(doc.Node("ShortDescription"), "{short-description}");
+        ReplaceColorSwatches(doc);
+
+        var fullDescription = doc.Html("FullDescription")
+            ?? throw new InvalidDataException($"Product block not found ({config.GetXPath("FullDescription")}).");
+
+        return new ProductInfo(source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
+    }
+
+    private static void SetHtml(HtmlNode? node, string html)
+    {
+        if (node != null) node.InnerHtml = html;
+    }
+
+    // The first colour chart image becomes the colour picker container and the others are removed (as the old extractor did).
+    private static void ReplaceColorSwatches(HtmlDoc doc)
+    {
+        var swatches = doc.Nodes("ColorSwatchImages");
+        if (swatches == null || swatches.Count == 0) return;
+
+        var container = HtmlNode.CreateNode("<div class=\"colorContainer\"><div id=\"spheresContainer\"></div></div>");
+        swatches[0].ParentNode.ReplaceChild(container, swatches[0]);
+        foreach (var img in swatches.Skip(1)) img.ParentNode.RemoveChild(img);
     }
 }

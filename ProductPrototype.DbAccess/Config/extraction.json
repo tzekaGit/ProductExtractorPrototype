@@ -1,7 +1,10 @@
 {
   // Values that change when the website changes. Name -> value, nothing else.
   "XPath": {
-    "ProductTitle": "//div[@class='productHeaderTitle']/h1"
+    "ProductTitle": "//div[@class='productHeaderTitle']/h1",
+    "ShortDescription": "(//div[@id='product']//p[contains(concat(' ', normalize-space(@class), ' '), ' justify ')])[1]",
+    "FullDescription": "//div[@id='product']",
+    "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]"
   },
   "Number": {
     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product

@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using ProductPrototype.DbAccess.Data;
-using ProductPrototype.DbAccess.Data.Models;
+using ProductPrototype.DbAccess.Interfaces;
 using System.Text.Json.Serialization;
 
 namespace ProductPrototype.DbAccess.Extraction;
@@ -10,8 +10,8 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
 
 public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null);
 
-/// <summary>Imports one saved HTML productInfo as a parent product (create, or update when asked).</summary>
-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ExtractionConfig config)
+/// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
+public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, IEnumerable<IImportStep> steps)
 {
     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
     {
@@ -36,62 +36,22 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
 
     private async Task<ImportResult> ImportFileAsync(string file, bool update, CancellationToken ct)
     {
-        // Phase 1: read and parse the whole productInfo in memory. A parse error ends here, before the database is touched.
-        var productInfo = parser.Parse(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
+        // Phase 1: read and parse the whole page in memory. A parse error ends here, before the database is touched.
+        var info = parser.Parse(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
+        var ctx = new ImportContext(info, update);
 
-        // Phase 2: write the productInfo in one transaction. Leaving without CommitAsync rolls everything back.
+        // Phase 2: run the steps in one transaction. Leaving without CommitAsync rolls everything back.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        var parent = await db.Products
-            .Where(p => p.Sku == productInfo.Sku && p.ParentGroupedProductId == 0)
-            .OrderBy(p => p.Id)
-            .FirstOrDefaultAsync(ct);
-
-        if (parent != null && !update)
-            return new ImportResult(productInfo.Source, productInfo.Name, productInfo.Sku, ImportStatus.AlreadyExists);
-
-        var isNew = parent == null;
-        var now = DateTime.UtcNow;
-        parent ??= NewParent(now);
-
-        // Only the values that come from the productInfo are set here; add more as they are extracted.
-        parent.Name = productInfo.Name;
-        parent.Sku = productInfo.Sku;
-
-        if (isNew)
+        foreach (var step in steps)   // registration order is run order
         {
-            db.Products.Add(parent);
+            await step.RunAsync(ctx, ct);
+            if (ctx.Result is { } stop) return Result(info, stop);
         }
-        else
-        {
-            // A tracked product only counts as changed when a value really differs.
-            if (!db.ChangeTracker.HasChanges())
-                return new ImportResult(productInfo.Source, productInfo.Name, productInfo.Sku, ImportStatus.Unchanged);
-            parent.UpdatedOnUtc = now;
-        }
-
-        await db.SaveChangesAsync(ct);   // the database assigns parent.Id here
-
-        // Next levels go here, each one SaveChanges away from having its Ids:
-        // variants (ParentGroupedProductId = parent.Id), attributes, specifications, mappings.
 
         await tx.CommitAsync(ct);
-        return new ImportResult(productInfo.Source, productInfo.Name, productInfo.Sku, isNew ? ImportStatus.Created : ImportStatus.Updated);
+        return Result(info, ctx.IsNew ? ImportStatus.Created : ctx.Changed ? ImportStatus.Updated : ImportStatus.Unchanged);
     }
 
-    private Product NewParent(DateTime now) => new()
-    {
-        ProductTypeId = config.GetNumber("ParentProductTypeId"),
-        ProductTemplateId = config.GetNumber("ProductTemplateId"),
-        ParentGroupedProductId = 0,
-        VisibleIndividually = true,
-        Published = true,
-        Deleted = false,
-        ShowOnHomepage = true,
-        OrderMinimumQuantity = config.GetNumber("OrderMinimumQuantity"),
-        OrderMaximumQuantity = config.GetNumber("OrderMaximumQuantity"),
-        AvailableStartDateTimeUtc = now,
-        CreatedOnUtc = now,
-        UpdatedOnUtc = now
-    };
+    private static ImportResult Result(ProductInfo info, ImportStatus status) => new(info.Source, info.Name, info.Sku, status);
 }

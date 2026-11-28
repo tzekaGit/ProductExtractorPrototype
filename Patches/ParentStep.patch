@@ -1,0 +1,419 @@
+From 0f3de5e6c9861c4d2db07ecb1002e1fc7a414dc5 Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 23:20:00 +0000
+Subject: [PATCH] Run the import as steps; ParentStep with descriptions; parser reads page through HtmlDoc
+
+- ProductImporter parses the page, then runs IImportStep implementations in one transaction
+- ParentStep creates/updates the parent (name, short and full description)
+- full description keeps the placeholders and colour container as the old extractor did
+- ParsedPage renamed to ProductInfo; ImportContext moved out of Data/Models
+- new XPath entries in extraction.json; VariantStep registration commented out until it exists
+---
+ .../Config/extraction.json                    |  5 +-
+ .../Data/Models/ImportContext.cs              | 13 ----
+ .../Extraction/HtmlDoc.cs                     | 18 +++--
+ .../Extraction/HtmlPageParser.cs              | 47 +++++++++----
+ .../Extraction/ImportContext.cs               | 14 ++++
+ .../Extraction/ProductImporter.cs             | 66 ++++--------------
+ .../{ParsedPage.cs => ProductInfo.cs}         |  2 +-
+ .../Extraction/ServiceCollectionExtensions.cs |  3 +-
+ .../Extraction/Steps/ParentStep.cs            | 69 +++++++++++++++++++
+ .../Interfaces/IImportStep.cs                 | 13 ++--
+ 10 files changed, 155 insertions(+), 95 deletions(-)
+ delete mode 100644 ProductPrototype.DbAccess/Data/Models/ImportContext.cs
+ create mode 100644 ProductPrototype.DbAccess/Extraction/ImportContext.cs
+ rename ProductPrototype.DbAccess/Extraction/{ParsedPage.cs => ProductInfo.cs} (53%)
+ create mode 100644 ProductPrototype.DbAccess/Extraction/Steps/ParentStep.cs
+
+diff --git a/ProductPrototype.DbAccess/Config/extraction.json b/ProductPrototype.DbAccess/Config/extraction.json
+index fe73827..7fc231e 100644
+--- a/ProductPrototype.DbAccess/Config/extraction.json
++++ b/ProductPrototype.DbAccess/Config/extraction.json
+@@ -1,7 +1,10 @@
+ {
+   // Values that change when the website changes. Name -> value, nothing else.
+   "XPath": {
+-    "ProductTitle": "//div[@class='productHeaderTitle']/h1"
++    "ProductTitle": "//div[@class='productHeaderTitle']/h1",
++    "ShortDescription": "(//div[@id='product']//p[contains(concat(' ', normalize-space(@class), ' '), ' justify ')])[1]",
++    "FullDescription": "//div[@id='product']",
++    "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]"
+   },
+   "Number": {
+     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
+diff --git a/ProductPrototype.DbAccess/Data/Models/ImportContext.cs b/ProductPrototype.DbAccess/Data/Models/ImportContext.cs
+deleted file mode 100644
+index 58c2ae8..0000000
+--- a/ProductPrototype.DbAccess/Data/Models/ImportContext.cs
++++ /dev/null
+@@ -1,13 +0,0 @@
+-﻿using Microsoft.EntityFrameworkCore.Infrastructure;
+-using ProductPrototype.DbAccess.Extraction;
+-
+-namespace ProductPrototype.DbAccess.Data.Models
+-{
+-    public sealed class ImportContext(ProductInfo info, bool update)
+-    {
+-        public ProductInfo Info { get; } = info;
+-        public bool Update { get; } = update;
+-        public Product Parent { get; set; } = null!;          // set by ParentStep; later steps read parent.Id
+-        public ImportStatus? Result { get; set; }             // a step sets this to stop the run
+-    }
+-}
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlDoc.cs b/ProductPrototype.DbAccess/Extraction/HtmlDoc.cs
+index 510f329..0f3aaf6 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlDoc.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlDoc.cs
+@@ -1,16 +1,21 @@
+-﻿using HtmlAgilityPack;
++\xef\xbb\xbfusing HtmlAgilityPack;
+ using System.Text.RegularExpressions;
+ 
+ namespace ProductPrototype.DbAccess.Extraction;
+ 
++/// <summary>The page's HTML plus lookups by XPath name from extraction.json.</summary>
+ public sealed class HtmlDoc
+ {
++    private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled);
++
+     private readonly HtmlNode _root;
+     private readonly ExtractionConfig _config;
+ 
+     public HtmlDoc(string html, string source, ExtractionConfig config)
+     {
+-        // the 'view-source' check moves here; then load the document
++        if (html.Contains("class=\"start-tag\"", StringComparison.Ordinal))
++            throw new InvalidDataException("File looks like a browser 'view-source' save. Save the page as 'Webpage, HTML only'.");
++
+         var doc = new HtmlDocument();
+         doc.LoadHtml(html);
+         (_root, _config, Source) = (doc.DocumentNode, config, source);
+@@ -24,6 +29,11 @@ public sealed class HtmlDoc
+     public HtmlNodeCollection? Nodes(string xpathName, HtmlNode? within = null) =>
+         (within ?? _root).SelectNodes(_config.GetXPath(xpathName));
+ 
++    /// <summary>Visible text: entities decoded, whitespace collapsed.</summary>
+     public string? Text(string xpathName, HtmlNode? within = null) =>
+-        Node(xpathName, within) is { } n ? Regex.Replace(HtmlEntity.DeEntitize(n.InnerText), @"\s+", " ").Trim() : null;
+-}
+\ No newline at end of file
++        Node(xpathName, within) is { } n ? Spaces.Replace(HtmlEntity.DeEntitize(n.InnerText), " ").Trim() : null;
++
++    /// <summary>Inner HTML with whitespace collapsed.</summary>
++    public string? Html(string xpathName, HtmlNode? within = null) =>
++        Node(xpathName, within) is { } n ? Spaces.Replace(n.InnerHtml.ReplaceLineEndings(), " ").Trim() : null;
++}
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index 2712f98..fb0cf00 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -1,28 +1,45 @@
+ using HtmlAgilityPack;
+-using System.Text.RegularExpressions;
+ 
+ namespace ProductPrototype.DbAccess.Extraction;
+ 
+-/// <summary>HTML text in, ParsedPage out. No database and no shared state, so it is safe to run in parallel.</summary>
++/// <summary>HTML text in, ProductInfo out. No database and no shared state, so it is safe to run in parallel.</summary>
+ public sealed class HtmlPageParser(ExtractionConfig config)
+ {
+-    private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled);
+-
+-    public ParsedPage Parse(string html, string source)
++    public ProductInfo Parse(string html, string source)
+     {
+-        if (html.Contains("class=\"start-tag\"", StringComparison.Ordinal))
+-            throw new InvalidDataException("File looks like a browser 'view-source' save. Save the page as 'Webpage, HTML only'.");
++        var doc = new HtmlDoc(html, source, config);
+ 
+-        var doc = new HtmlDocument();
+-        doc.LoadHtml(html);
++        // 1. Read everything first.
++        var name = doc.Text("ProductTitle")
++            ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
++        if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
+ 
+-        var xpath = config.GetXPath("ProductTitle");
+-        var title = doc.DocumentNode.SelectSingleNode(xpath)
+-            ?? throw new InvalidDataException($"Product title not found ({xpath}).");
++        var shortDescription = doc.Text("ShortDescription");
+ 
+-        var name = Spaces.Replace(HtmlEntity.DeEntitize(title.InnerText), " ").Trim();
+-        if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
++        // 2. Then put placeholders into this call's own copy of the page, so FullDescription can be rendered by the store.
++        SetHtml(doc.Node("ProductTitle"), "{product-header-title}");
++        SetHtml(doc.Node("ShortDescription"), "{short-description}");
++        ReplaceColorSwatches(doc);
++
++        var fullDescription = doc.Html("FullDescription")
++            ?? throw new InvalidDataException($"Product block not found ({config.GetXPath("FullDescription")}).");
++
++        return new ProductInfo(source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
++    }
++
++    private static void SetHtml(HtmlNode? node, string html)
++    {
++        if (node != null) node.InnerHtml = html;
++    }
++
++    // The first colour chart image becomes the colour picker container and the others are removed (as the old extractor did).
++    private static void ReplaceColorSwatches(HtmlDoc doc)
++    {
++        var swatches = doc.Nodes("ColorSwatchImages");
++        if (swatches == null || swatches.Count == 0) return;
+ 
+-        return new ParsedPage(source, name, Sku: name.Replace(' ', '_'));
++        var container = HtmlNode.CreateNode("<div class=\"colorContainer\"><div id=\"spheresContainer\"></div></div>");
++        swatches[0].ParentNode.ReplaceChild(container, swatches[0]);
++        foreach (var img in swatches.Skip(1)) img.ParentNode.RemoveChild(img);
+     }
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/ImportContext.cs b/ProductPrototype.DbAccess/Extraction/ImportContext.cs
+new file mode 100644
+index 0000000..7d47018
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Extraction/ImportContext.cs
+@@ -0,0 +1,14 @@
++using ProductPrototype.DbAccess.Data.Models;
++
++namespace ProductPrototype.DbAccess.Extraction;
++
++/// <summary>Carries one page through the import steps. Each step reads what the earlier steps set.</summary>
++public sealed class ImportContext(ProductInfo info, bool update)
++{
++    public ProductInfo Info { get; } = info;
++    public bool Update { get; } = update;
++    public Product Parent { get; set; } = null!;   // set by ParentStep; later steps read Parent.Id
++    public bool IsNew { get; set; }                // the parent was created by this run
++    public bool Changed { get; set; }              // some step wrote something
++    public ImportStatus? Result { get; set; }      // a step sets this to end the run early
++}
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+index 2eed73a..42fe15c 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+@@ -1,6 +1,6 @@
+ using Microsoft.EntityFrameworkCore;
+ using ProductPrototype.DbAccess.Data;
+-using ProductPrototype.DbAccess.Data.Models;
++using ProductPrototype.DbAccess.Interfaces;
+ using System.Text.Json.Serialization;
+ 
+ namespace ProductPrototype.DbAccess.Extraction;
+@@ -10,8 +10,8 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
+ 
+ public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null);
+ 
+-/// <summary>Imports one saved HTML productInfo as a parent product (create, or update when asked).</summary>
+-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ExtractionConfig config)
++/// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
++public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, IEnumerable<IImportStep> steps)
+ {
+     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
+     {
+@@ -36,62 +36,22 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+ 
+     private async Task<ImportResult> ImportFileAsync(string file, bool update, CancellationToken ct)
+     {
+-        // Phase 1: read and parse the whole productInfo in memory. A parse error ends here, before the database is touched.
+-        var productInfo = parser.Parse(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
++        // Phase 1: read and parse the whole page in memory. A parse error ends here, before the database is touched.
++        var info = parser.Parse(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
++        var ctx = new ImportContext(info, update);
+ 
+-        // Phase 2: write the productInfo in one transaction. Leaving without CommitAsync rolls everything back.
++        // Phase 2: run the steps in one transaction. Leaving without CommitAsync rolls everything back.
+         await using var tx = await db.Database.BeginTransactionAsync(ct);
+ 
+-        var parent = await db.Products
+-            .Where(p => p.Sku == productInfo.Sku && p.ParentGroupedProductId == 0)
+-            .OrderBy(p => p.Id)
+-            .FirstOrDefaultAsync(ct);
+-
+-        if (parent != null && !update)
+-            return new ImportResult(productInfo.Source, productInfo.Name, productInfo.Sku, ImportStatus.AlreadyExists);
+-
+-        var isNew = parent == null;
+-        var now = DateTime.UtcNow;
+-        parent ??= NewParent(now);
+-
+-        // Only the values that come from the productInfo are set here; add more as they are extracted.
+-        parent.Name = productInfo.Name;
+-        parent.Sku = productInfo.Sku;
+-
+-        if (isNew)
++        foreach (var step in steps)   // registration order is run order
+         {
+-            db.Products.Add(parent);
++            await step.RunAsync(ctx, ct);
++            if (ctx.Result is { } stop) return Result(info, stop);
+         }
+-        else
+-        {
+-            // A tracked product only counts as changed when a value really differs.
+-            if (!db.ChangeTracker.HasChanges())
+-                return new ImportResult(productInfo.Source, productInfo.Name, productInfo.Sku, ImportStatus.Unchanged);
+-            parent.UpdatedOnUtc = now;
+-        }
+-
+-        await db.SaveChangesAsync(ct);   // the database assigns parent.Id here
+-
+-        // Next levels go here, each one SaveChanges away from having its Ids:
+-        // variants (ParentGroupedProductId = parent.Id), attributes, specifications, mappings.
+ 
+         await tx.CommitAsync(ct);
+-        return new ImportResult(productInfo.Source, productInfo.Name, productInfo.Sku, isNew ? ImportStatus.Created : ImportStatus.Updated);
++        return Result(info, ctx.IsNew ? ImportStatus.Created : ctx.Changed ? ImportStatus.Updated : ImportStatus.Unchanged);
+     }
+ 
+-    private Product NewParent(DateTime now) => new()
+-    {
+-        ProductTypeId = config.GetNumber("ParentProductTypeId"),
+-        ProductTemplateId = config.GetNumber("ProductTemplateId"),
+-        ParentGroupedProductId = 0,
+-        VisibleIndividually = true,
+-        Published = true,
+-        Deleted = false,
+-        ShowOnHomepage = true,
+-        OrderMinimumQuantity = config.GetNumber("OrderMinimumQuantity"),
+-        OrderMaximumQuantity = config.GetNumber("OrderMaximumQuantity"),
+-        AvailableStartDateTimeUtc = now,
+-        CreatedOnUtc = now,
+-        UpdatedOnUtc = now
+-    };
+-}
+\ No newline at end of file
++    private static ImportResult Result(ProductInfo info, ImportStatus status) => new(info.Source, info.Name, info.Sku, status);
++}
+diff --git a/ProductPrototype.DbAccess/Extraction/ParsedPage.cs b/ProductPrototype.DbAccess/Extraction/ProductInfo.cs
+similarity index 53%
+rename from ProductPrototype.DbAccess/Extraction/ParsedPage.cs
+rename to ProductPrototype.DbAccess/Extraction/ProductInfo.cs
+index 0cdfac7..5acfa8f 100644
+--- a/ProductPrototype.DbAccess/Extraction/ParsedPage.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductInfo.cs
+@@ -1,4 +1,4 @@
+ namespace ProductPrototype.DbAccess.Extraction;
+ 
+ /// <summary>What the parser found on one page. Plain values only, no database types.</summary>
+-public sealed record ParsedPage(string Source, string Name, string Sku);
++public sealed record ProductInfo(string Source, string Name, string Sku, string? ShortDescription, string FullDescription);
+diff --git a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+index e397ed0..2ed3a38 100644
+--- a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
++++ b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+@@ -1,6 +1,7 @@
+ using Microsoft.EntityFrameworkCore;
+ using Microsoft.Extensions.DependencyInjection;
+ using ProductPrototype.DbAccess.Data;
++using ProductPrototype.DbAccess.Extraction.Steps;
+ using ProductPrototype.DbAccess.Interfaces;
+ 
+ namespace ProductPrototype.DbAccess.Extraction;
+@@ -15,7 +16,7 @@ public static class ServiceCollectionExtensions
+         services.AddDbContext<ProductDbContext>(o => o.UseSqlServer(connectionString));
+         services.AddScoped<ProductImporter>();
+         services.AddScoped<IImportStep, ParentStep>();
+-        services.AddScoped<IImportStep, VariantStep>();
++        // services.AddScoped<IImportStep, VariantStep>();   // next step; registration order is run order
+         return services;
+     }
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/ParentStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/ParentStep.cs
+new file mode 100644
+index 0000000..2774def
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Extraction/Steps/ParentStep.cs
+@@ -0,0 +1,69 @@
++using Microsoft.EntityFrameworkCore;
++using ProductPrototype.DbAccess.Data;
++using ProductPrototype.DbAccess.Data.Models;
++using ProductPrototype.DbAccess.Interfaces;
++
++namespace ProductPrototype.DbAccess.Extraction.Steps;
++
++/// <summary>Creates the parent (grouped) product, or updates it when asked. Later steps use ctx.Parent.Id.</summary>
++public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : IImportStep
++{
++    public async Task RunAsync(ImportContext ctx, CancellationToken ct)
++    {
++        var info = ctx.Info;
++        var now = DateTime.UtcNow;
++
++        var parent = await db.Products
++            .Where(p => p.Sku == info.Sku && p.ParentGroupedProductId == 0)
++            .OrderBy(p => p.Id)
++            .FirstOrDefaultAsync(ct);
++
++        if (parent != null && !ctx.Update)
++        {
++            ctx.Result = ImportStatus.AlreadyExists;
++            return;
++        }
++
++        var isNew = parent == null;
++        parent ??= NewParent(now);
++
++        // The values that come from the page. Add more here as they are extracted.
++        parent.Name = info.Name;
++        parent.Sku = info.Sku;
++        parent.ShortDescription = info.ShortDescription;
++        parent.FullDescription = info.FullDescription;
++
++        ctx.Parent = parent;
++        ctx.IsNew = isNew;
++
++        if (isNew)
++        {
++            db.Products.Add(parent);
++        }
++        else
++        {
++            db.ChangeTracker.DetectChanges();
++            if (db.Entry(parent).State != EntityState.Modified) return;   // every value equals the stored one
++            parent.UpdatedOnUtc = now;
++        }
++
++        await db.SaveChangesAsync(ct);   // the database assigns parent.Id here
++        ctx.Changed = true;
++    }
++
++    private Product NewParent(DateTime now) => new()
++    {
++        ProductTypeId = config.GetNumber("ParentProductTypeId"),
++        ProductTemplateId = config.GetNumber("ProductTemplateId"),   // stand-in until the template step exists
++        ParentGroupedProductId = 0,
++        VisibleIndividually = true,
++        Published = true,
++        Deleted = false,
++        ShowOnHomepage = true,
++        OrderMinimumQuantity = config.GetNumber("OrderMinimumQuantity"),
++        OrderMaximumQuantity = config.GetNumber("OrderMaximumQuantity"),
++        AvailableStartDateTimeUtc = now,
++        CreatedOnUtc = now,
++        UpdatedOnUtc = now
++    };
++}
+diff --git a/ProductPrototype.DbAccess/Interfaces/IImportStep.cs b/ProductPrototype.DbAccess/Interfaces/IImportStep.cs
+index ed2e747..4ab7aac 100644
+--- a/ProductPrototype.DbAccess/Interfaces/IImportStep.cs
++++ b/ProductPrototype.DbAccess/Interfaces/IImportStep.cs
+@@ -1,10 +1,9 @@
+-﻿using System.Xml.Serialization;
++\xef\xbb\xbfusing ProductPrototype.DbAccess.Extraction;
+ 
+-namespace ProductPrototype.DbAccess.Interfaces
+-{
+-    public interface IImportStep
+-    {
+-        Task RunAsync(ImportContext ctx, CancellationToken ct);
+-    }
++namespace ProductPrototype.DbAccess.Interfaces;
+ 
++/// <summary>One entity (or one group of rows) written for a page. Steps run in registration order, inside one transaction.</summary>
++public interface IImportStep
++{
++    Task RunAsync(ImportContext ctx, CancellationToken ct);
+ }
+-- 
+2.43.0
