@@ -1,0 +1,10 @@
+using Microsoft.EntityFrameworkCore;
+using ProductPrototype.DbAccess.Data.Models;
+
+namespace ProductPrototype.DbAccess.Data;
+
+/// <summary>Only the tables this app writes. Add a DbSet here when a new step needs one.</summary>
+public sealed class ProductDbContext(DbContextOptions<ProductDbContext> options) : DbContext(options)
+{
+    public DbSet<Product> Products => Set<Product>();
+}

@@ -1,0 +1,18 @@
+{
+  // Values that change when the website changes. Name -> value, nothing else.
+  "XPath": {
+    "ProductTitle": "//div[@class='productHeaderTitle']/h1"
+  },
+  "Number": {
+    "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
+    "ProductTemplateId": 2, // set to the id of your grouped-product template
+    "OrderMinimumQuantity": 1,
+    "OrderMaximumQuantity": 10
+  },
+  "ProductPages": [
+    "Classic-Style-Park-Bench-with-Perforated-Pattern-Steel",
+    "Classic-Style-Rectangular-Wood-Shelter-Table",
+    "Classic-Style-Square-Steel-Picnic-Table-Perforated-Pattern",
+    "Commercial-Steel-Flare-Top-Trash-Receptacle"
+  ]
+}
