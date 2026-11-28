@@ -17,12 +17,12 @@ var app = builder.Build();
 var htmlFolder = Path.GetFullPath(config["Extraction:HtmlFolder"] ?? "TestData", app.Environment.ContentRootPath);
 
 // /?url=<file name>   with or without .htm/.html
-app.MapGet("/", async (string? url, ProductImporter importer, CancellationToken ct) =>
+app.MapGet("/", async (string? url, bool? update, ProductImporter importer, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(url))
         return Results.BadRequest("Add ?url=<file name>, e.g. /?url=Classic-Style-Park-Bench-with-Perforated-Pattern-Steel");
 
-    var result = await importer.ImportAsync(htmlFolder, url, ct);
+    var result = await importer.ImportAsync(htmlFolder, url, update ?? false, ct);
     return result.Status == ImportStatus.Failed ? Results.BadRequest(result) : Results.Ok(result);
 });
 

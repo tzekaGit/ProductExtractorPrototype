@@ -1,0 +1,177 @@
+From 9de26c026875af9d8d18b6793d9f6feb3adc7c8d Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 11:52:04 +0000
+Subject: [PATCH] Import each page in one transaction; add update flag and Updated/Unchanged statuses
+
+---
+ .../Extraction/ProductImporter.cs             | 81 +++++++++++++------
+ ProductPrototype.Web/Program.cs               |  6 +-
+ README.md                                     |  8 +-
+ 3 files changed, 65 insertions(+), 30 deletions(-)
+
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+index 7759f61..7b17d7b 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+@@ -6,14 +6,14 @@ using ProductPrototype.DbAccess.Data.Models;
+ namespace ProductPrototype.DbAccess.Extraction;
+ 
+ [JsonConverter(typeof(JsonStringEnumConverter))]   // shows "Created" in the JSON instead of 0
+-public enum ImportStatus { Created, AlreadyExists, Failed }
++public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
+ 
+ public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null);
+ 
+-/// <summary>Imports one saved HTML page as a parent product.</summary>
++/// <summary>Imports one saved HTML page as a parent product (create, or update when asked).</summary>
+ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ExtractionConfig config)
+ {
+-    public async Task<ImportResult> ImportAsync(string folder, string page, CancellationToken ct = default)
++    public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
+     {
+         var name = Path.GetFileName(page);   // drops any folder part, so the query string can't leave the folder
+         try
+@@ -25,7 +25,7 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+             var file = candidates.Select(c => Path.Combine(folder, c)).FirstOrDefault(File.Exists)
+                 ?? throw new FileNotFoundException($"{name} not found in {folder}");
+ 
+-            return await ImportFileAsync(file, ct);
++            return await ImportFileAsync(file, update, ct);
+         }
+         catch (Exception ex)
+         {
+@@ -34,33 +34,64 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+         }
+     }
+ 
+-    private async Task<ImportResult> ImportFileAsync(string file, CancellationToken ct)
++    private async Task<ImportResult> ImportFileAsync(string file, bool update, CancellationToken ct)
+     {
++        // Phase 1: read and parse the whole page in memory. A parse error ends here, before the database is touched.
+         var page = parser.Parse(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
+ 
+-        if (await db.Products.AnyAsync(p => p.Sku == page.Sku, ct))
++        // Phase 2: write the page in one transaction. Leaving without CommitAsync rolls everything back.
++        await using var tx = await db.Database.BeginTransactionAsync(ct);
++
++        var parent = await db.Products
++            .Where(p => p.Sku == page.Sku && p.ParentGroupedProductId == 0)
++            .OrderBy(p => p.Id)
++            .FirstOrDefaultAsync(ct);
++
++        if (parent != null && !update)
+             return new ImportResult(page.Source, page.Name, page.Sku, ImportStatus.AlreadyExists);
+ 
++        var isNew = parent == null;
+         var now = DateTime.UtcNow;
+-        db.Products.Add(new Product
++        parent ??= NewParent(now);
++
++        // Only the values that come from the page are set here; add more as they are extracted.
++        parent.Name = page.Name;
++        parent.Sku = page.Sku;
++
++        if (isNew)
++        {
++            db.Products.Add(parent);
++        }
++        else
+         {
+-            Name = page.Name,
+-            Sku = page.Sku,
+-            ProductTypeId = config.GetNumber("ParentProductTypeId"),
+-            ProductTemplateId = config.GetNumber("ProductTemplateId"),
+-            ParentGroupedProductId = 0,
+-            VisibleIndividually = true,
+-            Published = true,
+-            Deleted = false,
+-            ShowOnHomepage = true,
+-            OrderMinimumQuantity = config.GetNumber("OrderMinimumQuantity"),
+-            OrderMaximumQuantity = config.GetNumber("OrderMaximumQuantity"),
+-            AvailableStartDateTimeUtc = now,
+-            CreatedOnUtc = now,
+-            UpdatedOnUtc = now
+-        });
+-        await db.SaveChangesAsync(ct);
+-
+-        return new ImportResult(page.Source, page.Name, page.Sku, ImportStatus.Created);
++            // A tracked product only counts as changed when a value really differs.
++            if (!db.ChangeTracker.HasChanges())
++                return new ImportResult(page.Source, page.Name, page.Sku, ImportStatus.Unchanged);
++            parent.UpdatedOnUtc = now;
++        }
++
++        await db.SaveChangesAsync(ct);   // the database assigns parent.Id here
++
++        // Next levels go here, each one SaveChanges away from having its Ids:
++        // variants (ParentGroupedProductId = parent.Id), attributes, specifications, mappings.
++
++        await tx.CommitAsync(ct);
++        return new ImportResult(page.Source, page.Name, page.Sku, isNew ? ImportStatus.Created : ImportStatus.Updated);
+     }
++
++    private Product NewParent(DateTime now) => new()
++    {
++        ProductTypeId = config.GetNumber("ParentProductTypeId"),
++        ProductTemplateId = config.GetNumber("ProductTemplateId"),
++        ParentGroupedProductId = 0,
++        VisibleIndividually = true,
++        Published = true,
++        Deleted = false,
++        ShowOnHomepage = true,
++        OrderMinimumQuantity = config.GetNumber("OrderMinimumQuantity"),
++        OrderMaximumQuantity = config.GetNumber("OrderMaximumQuantity"),
++        AvailableStartDateTimeUtc = now,
++        CreatedOnUtc = now,
++        UpdatedOnUtc = now
++    };
+ }
+diff --git a/ProductPrototype.Web/Program.cs b/ProductPrototype.Web/Program.cs
+index 3fabd70..df51035 100644
+--- a/ProductPrototype.Web/Program.cs
++++ b/ProductPrototype.Web/Program.cs
+@@ -14,13 +14,13 @@ var app = builder.Build();
+ // Relative paths (e.g. "..\TestData") are resolved against the project folder, not the launch folder.
+ var htmlFolder = Path.GetFullPath(config["Extraction:HtmlFolder"] ?? "TestData", app.Environment.ContentRootPath);
+ 
+-// /?url=<file name>   with or without .htm/.html
+-app.MapGet("/", async (string? url, ProductImporter importer, CancellationToken ct) =>
++// /?url=<file name>[&update=true]   file name with or without .htm/.html
++app.MapGet("/", async (string? url, bool? update, ProductImporter importer, CancellationToken ct) =>
+ {
+     if (string.IsNullOrWhiteSpace(url))
+         return Results.BadRequest("Add ?url=<file name>, e.g. /?url=Classic-Style-Park-Bench-with-Perforated-Pattern-Steel");
+ 
+-    var result = await importer.ImportAsync(htmlFolder, url, ct);
++    var result = await importer.ImportAsync(htmlFolder, url, update ?? false, ct);
+     return result.Status == ImportStatus.Failed ? Results.BadRequest(result) : Results.Ok(result);
+ });
+ 
+diff --git a/README.md b/README.md
+index 8901627..74c9b38 100644
+--- a/README.md
++++ b/README.md
+@@ -11,7 +11,6 @@ For every `.htm` / `.html` file in the folder it creates one **parent product**
+ 
+ - **Name** = the product title (`//div[@class='productHeaderTitle']/h1`), HTML entities decoded, whitespace collapsed.
+ - **SKU** = the name with spaces replaced by `_`.
+-- A SKU that already exists is skipped (`AlreadyExists`), so re-running is safe.
+ - A bad file is reported with its message and does not stop the run.
+ 
+ Nothing else is extracted yet: no variants, associated products, attributes, specifications or images.
+@@ -22,7 +21,12 @@ Nothing else is extracted yet: no variants, associated products, attributes, spe
+ 2. `ProductPrototype.DbAccess/Config/extraction.json`: `ProductTemplateId` must be the id of your grouped-product template (2 is the nopCommerce default).
+ 3. Save pages with **Save as > Webpage, HTML only** from the real site. A "view-source" save is detected and rejected with a clear message.
+ 
+-Run `ProductPrototype.Web`, open the page, press **Import**.
++Run `ProductPrototype.Web` and open `/?url=<file name>` (with or without `.htm`), for example
++`https://localhost:7227/?url=Classic-Style-Park-Bench-with-Perforated-Pattern-Steel`. The result comes back as JSON, and
++a failed file returns HTTP 400, so a script can loop over a folder.
++
++- Each file is one transaction: parsed fully in memory first, then written, so a failure leaves nothing behind.
++- An existing SKU is skipped (`AlreadyExists`). Add `&update=true` to update it instead (`Updated` or `Unchanged`).
+ 
+ ## Where things go
+ 
+-- 
+2.43.0

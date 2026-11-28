@@ -1,5 +1,5 @@
-using System.Text.RegularExpressions;
 using HtmlAgilityPack;
+using System.Text.RegularExpressions;
 
 namespace ProductPrototype.DbAccess.Extraction;
 
