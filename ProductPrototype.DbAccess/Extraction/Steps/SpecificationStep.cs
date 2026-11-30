@@ -4,40 +4,23 @@ using ProductPrototype.DbAccess.Data.Models;
 
 namespace ProductPrototype.DbAccess.Extraction.Steps;
 
-/// <summary>Creates the parent (grouped) product, or updates it when asked. Later steps use ctx.Parent.Id.</summary>
+/// <summary>The specification group shared by every product: find it by name, or create it.</summary>
 public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig config)
 {
-    public async Task<(SpecificationAttributeGroup? SpecificationAttributeInfo, bool IsNew, bool Changed)> RunAsync(SpecificationAttributeGroupInfo info, bool update, CancellationToken ct)
+    public async Task<(SpecificationAttributeGroup Group, bool Changed)> RunAsync(CancellationToken ct)
     {
-        var now = DateTime.UtcNow;
+        var name = config.GetString("SpecificationAttributeGroupName");
 
-        var specificationAttributeGroup = await db.SpecificationAttributeGroups
-            .Where(p => p.Name == info.Name)
-            .OrderBy(p => p.Id)
+        var group = await db.SpecificationAttributeGroups
+            .Where(g => g.Name == name)
+            .OrderBy(g => g.Id)
             .FirstOrDefaultAsync(ct);
 
-        if (specificationAttributeGroup != null && !update) return (null, false, false);
-        var name = config.GetString("SpecificationAttributeGroupName").ToString();
-        var isNew = specificationAttributeGroup == null;
-        specificationAttributeGroup = new SpecificationAttributeGroup()
-        {
-            Name = info.Name,
-            DisplayOrder = 0
-        };
+        if (group != null) return (group, false);   // shared definition: reuse it
 
-        if (isNew)
-        {
-            db.SpecificationAttributeGroups.Add(specificationAttributeGroup);
-        }
-        else
-        {
-            db.ChangeTracker.DetectChanges();
-            if (db.Entry(specificationAttributeGroup).State != EntityState.Modified) return (specificationAttributeGroup, false, false);   // every value equals the stored one
-        }
-
-        await db.SaveChangesAsync(ct);   // the database assigns SpecificationAttributeGroupInfo.Id here
-        return (specificationAttributeGroup, isNew, true);
+        group = new SpecificationAttributeGroup { Name = name, DisplayOrder = 0 };
+        db.SpecificationAttributeGroups.Add(group);
+        await db.SaveChangesAsync(ct);               // the database assigns group.Id here
+        return (group, true);
     }
-
-
 }

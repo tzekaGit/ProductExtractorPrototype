@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using ProductPrototype.DbAccess.Data;
 using ProductPrototype.DbAccess.Extraction.Steps;
 using System.Text.Json.Serialization;
@@ -10,7 +11,7 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
 public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null);
 
 /// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ParentStep parentStep)
+public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ParentStep parentStep, SpecificationStep specificationStep)
 {
     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
     {
@@ -38,19 +39,22 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         var doc = parser.Load(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
         // Read before the database is touched: a view-source file or a missing title fails here.
         var parent = parser.ParseParent(doc);
-        var SpecificationAttributeInfo = parser.ParseSpecificationAttributeInfo(doc);
         await using var tx = await db.Database.BeginTransactionAsync(ct);   // no CommitAsync = rollback
         // 1. Parent: everything else hangs off its Id.
         var (product, isNew, changed) = await parentStep.RunAsync(parent, update, ct);
         if (product == null) return Result(parent, ImportStatus.AlreadyExists);
 
-        // // 2. Pictures belong to the parent.
+        // 2. The specification group is shared by every product: find it, or create it.
+        var (specGroup, groupChanged) = await specificationStep.RunAsync(ct);
+        changed |= groupChanged;
+
+        // // 3. Pictures belong to the parent.
         // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
 
-        //// 3. Image files, only when CheckImages is on.
+        //// 4. Image files, only when CheckImages is on.
         // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
 
-        //// 4. The variant groups. One pass over the pricing tables will also give the variants, attributes and associated rows.
+        //// 5. The variant groups. One pass over the pricing tables will also give the variants, attributes and associated rows.
         //  var groups = parser.ParseGroups(doc);
         //  changed |= await groupingStep.RunAsync(product, groups, ct);
         // changed |= await variantStep.RunAsync(product, groups, ct);   // next

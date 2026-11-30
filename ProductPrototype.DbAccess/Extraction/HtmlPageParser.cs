@@ -26,19 +26,6 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
     }
 
-    public SpecificationAttributeGroupInfo ParseSpecificationAttributeInfo(HtmlDoc doc)
-    {
-        // 1. Read everything first.
-        var name = "ParseSpecificationAttributeInfoInfo"
-            ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
-        if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
-
-        var displayOrder = 0;
-
-        return new SpecificationAttributeGroupInfo(doc.Source, name, displayOrder);
-    }
-
-
     private static void SetHtml(HtmlNode? node, string html)
     {
         if (node != null) node.InnerHtml = html;

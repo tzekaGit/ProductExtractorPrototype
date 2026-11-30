@@ -22,6 +22,7 @@ public sealed class ExtractionConfig
 
         cfg.XPath = new(cfg.XPath, StringComparer.OrdinalIgnoreCase);
         cfg.Number = new(cfg.Number, StringComparer.OrdinalIgnoreCase);
+        cfg.String = new(cfg.String, StringComparer.OrdinalIgnoreCase);
         return cfg;
     }
 

@@ -17,7 +17,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<SpecificationStep>();
         services.AddScoped<ParentStep>();
 
-        // services.AddScoped<IImportStep, VariantStep>();   // next step; registration order is run order
+        // services.AddScoped<VariantStep>();   // next
         return services;
     }
 }
