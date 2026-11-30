@@ -1,0 +1,223 @@
+From be684aa18b349af02c2267f8c5dc7c917ca2bfc0 Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 20:36:18 +0000
+Subject: [PATCH] Finish SpecificationStep: shared group is found or created;
+ wire it into the importer
+
+- SpecificationStep returns the existing group instead of replacing it with a new object; no update flag for a shared definition
+- ProductImporter: add the EF using (BeginTransactionAsync), inject SpecificationStep and call it after the parent
+- remove the placeholder ParseSpecificationAttributeInfo and SpecificationAttributeGroupInfo (the group name comes from config)
+- delete the unused ImportContext and IImportStep
+- ExtractionConfig: the String dictionary is case-insensitive like the others
+---
+ .../Extraction/ExtractionConfig.cs            |  1 +
+ .../Extraction/HtmlPageParser.cs              | 13 -------
+ .../Extraction/ImportContext.cs               | 14 -------
+ .../Extraction/ProductImporter.cs             | 14 ++++---
+ .../Extraction/ServiceCollectionExtensions.cs |  2 +-
+ .../SpecificationAttributeGroupInfo.cs        |  4 --
+ .../Extraction/Steps/SpecificationStep.cs     | 39 ++++++-------------
+ .../Interfaces/IImportStep.cs                 |  9 -----
+ 8 files changed, 22 insertions(+), 74 deletions(-)
+ delete mode 100644 ProductPrototype.DbAccess/Extraction/ImportContext.cs
+ delete mode 100644 ProductPrototype.DbAccess/Extraction/SpecificationAttributeGroupInfo.cs
+ delete mode 100644 ProductPrototype.DbAccess/Interfaces/IImportStep.cs
+
+diff --git a/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs b/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
+index 228e5e4..7765234 100644
+--- a/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
++++ b/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
+@@ -22,6 +22,7 @@ public sealed class ExtractionConfig
+ 
+         cfg.XPath = new(cfg.XPath, StringComparer.OrdinalIgnoreCase);
+         cfg.Number = new(cfg.Number, StringComparer.OrdinalIgnoreCase);
++        cfg.String = new(cfg.String, StringComparer.OrdinalIgnoreCase);
+         return cfg;
+     }
+ 
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index 808f070..84e8d8a 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -26,19 +26,6 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
+     }
+ 
+-    public SpecificationAttributeGroupInfo ParseSpecificationAttributeInfo(HtmlDoc doc)
+-    {
+-        // 1. Read everything first.
+-        var name = "ParseSpecificationAttributeInfoInfo"
+-            ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
+-        if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
+-
+-        var displayOrder = 0;
+-
+-        return new SpecificationAttributeGroupInfo(doc.Source, name, displayOrder);
+-    }
+-
+-
+     private static void SetHtml(HtmlNode? node, string html)
+     {
+         if (node != null) node.InnerHtml = html;
+diff --git a/ProductPrototype.DbAccess/Extraction/ImportContext.cs b/ProductPrototype.DbAccess/Extraction/ImportContext.cs
+deleted file mode 100644
+index f0fbce9..0000000
+--- a/ProductPrototype.DbAccess/Extraction/ImportContext.cs
++++ /dev/null
+@@ -1,14 +0,0 @@
+-using ProductPrototype.DbAccess.Data.Models;
+-
+-namespace ProductPrototype.DbAccess.Extraction;
+-
+-/// <summary>Carries one page through the import steps. Each step reads what the earlier steps set.</summary>
+-public sealed class ImportContext(ParentInfo info, bool update)
+-{
+-    public ParentInfo Info { get; } = info;
+-    public bool Update { get; } = update;
+-    public Product Parent { get; set; } = null!;   // set by ParentStep; later steps read Parent.Id
+-    public bool IsNew { get; set; }                // the parent was created by this run
+-    public bool Changed { get; set; }              // some step wrote something
+-    public ImportStatus? Result { get; set; }      // a step sets this to end the run early
+-}
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+index 82af885..f5e9580 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+@@ -1,3 +1,4 @@
++using Microsoft.EntityFrameworkCore;
+ using ProductPrototype.DbAccess.Data;
+ using ProductPrototype.DbAccess.Extraction.Steps;
+ using System.Text.Json.Serialization;
+@@ -10,7 +11,7 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
+ public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null);
+ 
+ /// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
+-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ParentStep parentStep)
++public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ParentStep parentStep, SpecificationStep specificationStep)
+ {
+     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
+     {
+@@ -38,19 +39,22 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+         var doc = parser.Load(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
+         // Read before the database is touched: a view-source file or a missing title fails here.
+         var parent = parser.ParseParent(doc);
+-        var SpecificationAttributeInfo = parser.ParseSpecificationAttributeInfo(doc);
+         await using var tx = await db.Database.BeginTransactionAsync(ct);   // no CommitAsync = rollback
+         // 1. Parent: everything else hangs off its Id.
+         var (product, isNew, changed) = await parentStep.RunAsync(parent, update, ct);
+         if (product == null) return Result(parent, ImportStatus.AlreadyExists);
+ 
+-        // // 2. Pictures belong to the parent.
++        // 2. The specification group is shared by every product: find it, or create it.
++        var (specGroup, groupChanged) = await specificationStep.RunAsync(ct);
++        changed |= groupChanged;
++
++        // // 3. Pictures belong to the parent.
+         // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
+ 
+-        //// 3. Image files, only when CheckImages is on.
++        //// 4. Image files, only when CheckImages is on.
+         // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
+ 
+-        //// 4. The variant groups. One pass over the pricing tables will also give the variants, attributes and associated rows.
++        //// 5. The variant groups. One pass over the pricing tables will also give the variants, attributes and associated rows.
+         //  var groups = parser.ParseGroups(doc);
+         //  changed |= await groupingStep.RunAsync(product, groups, ct);
+         // changed |= await variantStep.RunAsync(product, groups, ct);   // next
+diff --git a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+index ce0d45d..79eca08 100644
+--- a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
++++ b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+@@ -17,7 +17,7 @@ public static class ServiceCollectionExtensions
+         services.AddScoped<SpecificationStep>();
+         services.AddScoped<ParentStep>();
+ 
+-        // services.AddScoped<IImportStep, VariantStep>();   // next step; registration order is run order
++        // services.AddScoped<VariantStep>();   // next
+         return services;
+     }
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/SpecificationAttributeGroupInfo.cs b/ProductPrototype.DbAccess/Extraction/SpecificationAttributeGroupInfo.cs
+deleted file mode 100644
+index 7508236..0000000
+--- a/ProductPrototype.DbAccess/Extraction/SpecificationAttributeGroupInfo.cs
++++ /dev/null
+@@ -1,4 +0,0 @@
+-namespace ProductPrototype.DbAccess.Extraction;
+-
+-/// <summary>What the parser found on one page. Plain values only, no database types.</summary>
+-public sealed record SpecificationAttributeGroupInfo(string Source, string Name, int DisplayOrder);
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
+index 0fa30a3..77723be 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
+@@ -4,40 +4,23 @@ using ProductPrototype.DbAccess.Data.Models;
+ 
+ namespace ProductPrototype.DbAccess.Extraction.Steps;
+ 
+-/// <summary>Creates the parent (grouped) product, or updates it when asked. Later steps use ctx.Parent.Id.</summary>
++/// <summary>The specification group shared by every product: find it by name, or create it.</summary>
+ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig config)
+ {
+-    public async Task<(SpecificationAttributeGroup? SpecificationAttributeInfo, bool IsNew, bool Changed)> RunAsync(SpecificationAttributeGroupInfo info, bool update, CancellationToken ct)
++    public async Task<(SpecificationAttributeGroup Group, bool Changed)> RunAsync(CancellationToken ct)
+     {
+-        var now = DateTime.UtcNow;
++        var name = config.GetString("SpecificationAttributeGroupName");
+ 
+-        var specificationAttributeGroup = await db.SpecificationAttributeGroups
+-            .Where(p => p.Name == info.Name)
+-            .OrderBy(p => p.Id)
++        var group = await db.SpecificationAttributeGroups
++            .Where(g => g.Name == name)
++            .OrderBy(g => g.Id)
+             .FirstOrDefaultAsync(ct);
+ 
+-        if (specificationAttributeGroup != null && !update) return (null, false, false);
+-        var name = config.GetString("SpecificationAttributeGroupName").ToString();
+-        var isNew = specificationAttributeGroup == null;
+-        specificationAttributeGroup = new SpecificationAttributeGroup()
+-        {
+-            Name = info.Name,
+-            DisplayOrder = 0
+-        };
++        if (group != null) return (group, false);   // shared definition: reuse it
+ 
+-        if (isNew)
+-        {
+-            db.SpecificationAttributeGroups.Add(specificationAttributeGroup);
+-        }
+-        else
+-        {
+-            db.ChangeTracker.DetectChanges();
+-            if (db.Entry(specificationAttributeGroup).State != EntityState.Modified) return (specificationAttributeGroup, false, false);   // every value equals the stored one
+-        }
+-
+-        await db.SaveChangesAsync(ct);   // the database assigns SpecificationAttributeGroupInfo.Id here
+-        return (specificationAttributeGroup, isNew, true);
++        group = new SpecificationAttributeGroup { Name = name, DisplayOrder = 0 };
++        db.SpecificationAttributeGroups.Add(group);
++        await db.SaveChangesAsync(ct);               // the database assigns group.Id here
++        return (group, true);
+     }
+-
+-
+ }
+diff --git a/ProductPrototype.DbAccess/Interfaces/IImportStep.cs b/ProductPrototype.DbAccess/Interfaces/IImportStep.cs
+deleted file mode 100644
+index 5df9798..0000000
+--- a/ProductPrototype.DbAccess/Interfaces/IImportStep.cs
++++ /dev/null
+@@ -1,9 +0,0 @@
+-using ProductPrototype.DbAccess.Extraction;
+-
+-namespace ProductPrototype.DbAccess.Interfaces;
+-
+-/// <summary>One entity (or one group of rows) written for a page. Steps run in registration order, inside one transaction.</summary>
+-public interface IImportStep
+-{
+-    Task RunAsync(ImportContext ctx, CancellationToken ct);
+-}
+-- 
+2.43.0
+
