@@ -9,4 +9,7 @@ public sealed class ProductDbContext(DbContextOptions<ProductDbContext> options)
     public DbSet<Product> Products => Set<Product>();
     public DbSet<SpecificationAttributeGroup> SpecificationAttributeGroups => Set<SpecificationAttributeGroup>();
     public DbSet<SpecificationAttribute> SpecificationAttributes => Set<SpecificationAttribute>();
+    public DbSet<SpecificationAttributeOption> SpecificationAttributeOptions => Set<SpecificationAttributeOption>();
+    public DbSet<ProductSpecificationAttributeMapping> ProductSpecificationAttributeMappings => Set<ProductSpecificationAttributeMapping>();
+
 }

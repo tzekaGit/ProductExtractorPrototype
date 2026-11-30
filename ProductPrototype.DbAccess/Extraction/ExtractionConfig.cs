@@ -8,6 +8,7 @@ public sealed class ExtractionConfig
     public Dictionary<string, string> XPath { get; set; } = new();
     public Dictionary<string, int> Number { get; set; } = new();
     public Dictionary<string, string> String { get; set; } = new();
+    public Dictionary<string, bool> Boolean { get; set; } = new();
     public List<string> ProductPages { get; set; } = [];
     public static ExtractionConfig Load(string path)
     {
@@ -33,4 +34,7 @@ public sealed class ExtractionConfig
         ? v : throw new KeyNotFoundException($"Number '{name}' is not defined in extraction.json.");
     public string GetString(string name) => String.TryGetValue(name, out var v)
     ? v : throw new KeyNotFoundException($"String '{name}' is not defined in extraction.json.");
+
+    public bool GetBool(string name) => Boolean.TryGetValue(name, out var v)
+    ? v : throw new KeyNotFoundException($"Boolean '{name}' is not defined in extraction.json.");
 }

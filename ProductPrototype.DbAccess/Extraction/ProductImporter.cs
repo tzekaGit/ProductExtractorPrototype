@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using ProductPrototype.DbAccess.Data;
 using ProductPrototype.DbAccess.Extraction.Steps;
 using System.Text.Json.Serialization;
@@ -47,6 +46,19 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         // 2. The specification group is shared by every product: find it, or create it.
         var (specGroup, groupChanged) = await specificationStep.RunAsync(ct);
         changed |= groupChanged;
+
+        // 2. The specification attribute is shared by many product: find it, or create it.
+        var (specAttribute, specChanged) = await specificationStep.RunSpecsAsync(specGroup, ct);
+        changed |= specChanged;
+
+        // 2. Create  specification attribute option: find it, or create it.
+        var (specAttributeoption, specOptionChanged) = await specificationStep.RunSpecsOptionAsync(specAttribute.Id, ct);
+        changed |= specOptionChanged;
+
+        // 2. Create  specification attribute mapping: find it, or create it.
+        var (specAttributemapping, specMappingChanged) = await specificationStep.RunSpecMappingsAsync(product.Id, specAttributeoption.Id, ct);
+        changed |= specMappingChanged;
+
 
         // // 3. Pictures belong to the parent.
         // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);

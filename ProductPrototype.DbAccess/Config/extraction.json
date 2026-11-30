@@ -10,9 +10,14 @@
     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
     "ProductTemplateId": 2, // set to the id of your grouped-product template
     "OrderMinimumQuantity": 1,
-    "OrderMaximumQuantity": 10
+    "OrderMaximumQuantity": 10,
+    "AttributeTypeId": 0
   },
   "String": {
+    "AllowFiltering": "false",
+    "ShowOnProductPage": "false",
+  },
+  "Bool": {
     "SpecificationAttributeGroupName": "ProductGrouping1"
   },
   "ProductPages": [
