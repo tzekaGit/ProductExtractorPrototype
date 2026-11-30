@@ -2,13 +2,12 @@ using HtmlAgilityPack;
 
 namespace ProductPrototype.DbAccess.Extraction;
 
-/// <summary>HTML text in, ProductInfo out. No database and no shared state, so it is safe to run in parallel.</summary>
+/// <summary>HTML text in, ParentInfo out. No database and no shared state, so it is safe to run in parallel.</summary>
 public sealed class HtmlPageParser(ExtractionConfig config)
 {
-    public ProductInfo Parse(string html, string source)
+    public HtmlDoc Load(string html, string source) => new(html, source, config);
+    public ParentInfo ParseParent(HtmlDoc doc)
     {
-        var doc = new HtmlDoc(html, source, config);
-
         // 1. Read everything first.
         var name = doc.Text("ProductTitle")
             ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
@@ -24,8 +23,21 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         var fullDescription = doc.Html("FullDescription")
             ?? throw new InvalidDataException($"Product block not found ({config.GetXPath("FullDescription")}).");
 
-        return new ProductInfo(source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
+        return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
     }
+
+    public SpecificationAttributeGroupInfo ParseSpecificationAttributeInfo(HtmlDoc doc)
+    {
+        // 1. Read everything first.
+        var name = "ParseSpecificationAttributeInfoInfo"
+            ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
+        if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
+
+        var displayOrder = 0;
+
+        return new SpecificationAttributeGroupInfo(doc.Source, name, displayOrder);
+    }
+
 
     private static void SetHtml(HtmlNode? node, string html)
     {

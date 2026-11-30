@@ -12,6 +12,9 @@
     "OrderMinimumQuantity": 1,
     "OrderMaximumQuantity": 10
   },
+  "String": {
+    "SpecificationAttributeGroupName": "ProductGrouping1"
+  },
   "ProductPages": [
     "Classic-Style-Park-Bench-with-Perforated-Pattern-Steel",
     "Classic-Style-Rectangular-Wood-Shelter-Table",

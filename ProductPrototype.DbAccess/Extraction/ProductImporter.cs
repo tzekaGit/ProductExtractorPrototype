@@ -1,6 +1,5 @@
-using Microsoft.EntityFrameworkCore;
 using ProductPrototype.DbAccess.Data;
-using ProductPrototype.DbAccess.Interfaces;
+using ProductPrototype.DbAccess.Extraction.Steps;
 using System.Text.Json.Serialization;
 
 namespace ProductPrototype.DbAccess.Extraction;
@@ -11,7 +10,7 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
 public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null);
 
 /// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, IEnumerable<IImportStep> steps)
+public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ParentStep parentStep)
 {
     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
     {
@@ -36,22 +35,29 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
 
     private async Task<ImportResult> ImportFileAsync(string file, bool update, CancellationToken ct)
     {
-        // Phase 1: read and parse the whole page in memory. A parse error ends here, before the database is touched.
-        var info = parser.Parse(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
-        var ctx = new ImportContext(info, update);
+        var doc = parser.Load(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
+        // Read before the database is touched: a view-source file or a missing title fails here.
+        var parent = parser.ParseParent(doc);
+        var SpecificationAttributeInfo = parser.ParseSpecificationAttributeInfo(doc);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);   // no CommitAsync = rollback
+        // 1. Parent: everything else hangs off its Id.
+        var (product, isNew, changed) = await parentStep.RunAsync(parent, update, ct);
+        if (product == null) return Result(parent, ImportStatus.AlreadyExists);
 
-        // Phase 2: run the steps in one transaction. Leaving without CommitAsync rolls everything back.
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // // 2. Pictures belong to the parent.
+        // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
 
-        foreach (var step in steps)   // registration order is run order
-        {
-            await step.RunAsync(ctx, ct);
-            if (ctx.Result is { } stop) return Result(info, stop);
-        }
+        //// 3. Image files, only when CheckImages is on.
+        // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
+
+        //// 4. The variant groups. One pass over the pricing tables will also give the variants, attributes and associated rows.
+        //  var groups = parser.ParseGroups(doc);
+        //  changed |= await groupingStep.RunAsync(product, groups, ct);
+        // changed |= await variantStep.RunAsync(product, groups, ct);   // next
 
         await tx.CommitAsync(ct);
-        return Result(info, ctx.IsNew ? ImportStatus.Created : ctx.Changed ? ImportStatus.Updated : ImportStatus.Unchanged);
+        return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged);
     }
 
-    private static ImportResult Result(ProductInfo info, ImportStatus status) => new(info.Source, info.Name, info.Sku, status);
+    private static ImportResult Result(ParentInfo info, ImportStatus status) => new(info.Source, info.Name, info.Sku, status);
 }

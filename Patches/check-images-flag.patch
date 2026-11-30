@@ -1,0 +1,72 @@
+From 185fda694a99002f0f13e1342be36b4f07d62338 Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 00:51:41 +0000
+Subject: [PATCH] Add CheckImages flag: image files are only checked and
+ downloaded when it is on
+
+---
+ ProductPrototype.DbAccess/Config/extraction.json            | 3 +++
+ ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs    | 5 +++++
+ ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs | 2 ++
+ 3 files changed, 10 insertions(+)
+
+diff --git a/ProductPrototype.DbAccess/Config/extraction.json b/ProductPrototype.DbAccess/Config/extraction.json
+index f42b1e0..8923712 100644
+--- a/ProductPrototype.DbAccess/Config/extraction.json
++++ b/ProductPrototype.DbAccess/Config/extraction.json
+@@ -12,6 +12,9 @@
+   "Text": {
+     "ImageBaseUrl": "https://www.belson.com/"
+   },
++  "Flag": {
++    "CheckImages": false   // true: for every image of a page, save it to the image folder if the file is missing
++  },
+   "Number": {
+     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
+     "ProductTemplateId": 2, // set to the id of your grouped-product template
+diff --git a/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs b/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
+index dc85848..de089aa 100644
+--- a/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
++++ b/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
+@@ -7,6 +7,7 @@ public sealed class ExtractionConfig
+ {
+     public Dictionary<string, string> XPath { get; set; } = new();
+     public Dictionary<string, string> Text { get; set; } = new();
++    public Dictionary<string, bool> Flag { get; set; } = new();
+     public Dictionary<string, int> Number { get; set; } = new();
+     public List<string> ProductPages { get; set; } = [];
+     public static ExtractionConfig Load(string path)
+@@ -22,6 +23,7 @@ public sealed class ExtractionConfig
+ 
+         cfg.XPath = new(cfg.XPath, StringComparer.OrdinalIgnoreCase);
+         cfg.Text = new(cfg.Text, StringComparer.OrdinalIgnoreCase);
++        cfg.Flag = new(cfg.Flag, StringComparer.OrdinalIgnoreCase);
+         cfg.Number = new(cfg.Number, StringComparer.OrdinalIgnoreCase);
+         return cfg;
+     }
+@@ -32,6 +34,9 @@ public sealed class ExtractionConfig
+     public string GetText(string name) => Text.TryGetValue(name, out var v)
+         ? v : throw new KeyNotFoundException($"Text '{name}' is not defined in extraction.json.");
+ 
++    /// <summary>A switch in extraction.json. A flag that is not there counts as off.</summary>
++    public bool GetFlag(string name, bool defaultValue = false) => Flag.TryGetValue(name, out var v) ? v : defaultValue;
++
+     public int GetNumber(string name) => Number.TryGetValue(name, out var v)
+         ? v : throw new KeyNotFoundException($"Number '{name}' is not defined in extraction.json.");
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
+index 326d4a9..f8d7a82 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
+@@ -14,6 +14,8 @@ public sealed class ImageFileStep(HttpClient http, ExtractionConfig config, Imag
+ {
+     public async Task RunAsync(ImportContext ctx, CancellationToken ct)
+     {
++        if (!config.GetFlag("CheckImages")) return;   // the images are already in the folder
++
+         var baseUri = new Uri(config.GetText("ImageBaseUrl"));
+         var root = Path.GetFullPath(folder.Path);
+ 
+-- 
+2.43.0
+

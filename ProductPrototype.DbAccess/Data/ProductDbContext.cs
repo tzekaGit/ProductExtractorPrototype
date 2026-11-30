@@ -7,4 +7,6 @@ namespace ProductPrototype.DbAccess.Data;
 public sealed class ProductDbContext(DbContextOptions<ProductDbContext> options) : DbContext(options)
 {
     public DbSet<Product> Products => Set<Product>();
+    public DbSet<SpecificationAttributeGroup> SpecificationAttributeGroups => Set<SpecificationAttributeGroup>();
+    public DbSet<SpecificationAttribute> SpecificationAttributes => Set<SpecificationAttribute>();
 }

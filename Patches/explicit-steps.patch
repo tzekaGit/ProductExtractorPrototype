@@ -1,0 +1,515 @@
+From 1f582525a8a18f848e63ef42f20fe55908d60233 Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 12:35:28 +0000
+Subject: [PATCH] Call the import steps by name instead of looping; parser gets Load, ParseParent and ParseGroups
+
+- ProductImporter calls ParentStep, PictureStep, ImageFileStep and GroupingStep explicitly, in one transaction
+- each step takes its own input and returns whether it wrote something; IImportStep and ImportContext are removed
+- HtmlPageParser: Load(html, source) builds the HtmlDoc; ParseParent and ParseGroups read one entity each
+- ProductInfo is replaced by ParentInfo and GroupInfo (variants will nest under GroupInfo)
+- steps are registered as plain classes
+---
+ .../Extraction/GroupInfo.cs                   |  4 ++
+ .../Extraction/HtmlPageParser.cs              | 21 ++++++---
+ .../Extraction/ImportContext.cs               | 14 ------
+ .../Extraction/ParentInfo.cs                  | 11 +++++
+ .../Extraction/ProductImporter.cs             | 45 ++++++++++++-------
+ .../Extraction/ProductInfo.cs                 | 12 -----
+ .../Extraction/ServiceCollectionExtensions.cs | 13 +++---
+ .../Extraction/Steps/GroupingStep.cs          | 28 ++++++------
+ .../Extraction/Steps/ImageFileStep.cs         | 18 ++++----
+ .../Extraction/Steps/ParentStep.cs            | 22 +++------
+ .../Extraction/Steps/PictureStep.cs           | 19 ++++----
+ .../Interfaces/IImportStep.cs                 |  9 ----
+ 12 files changed, 107 insertions(+), 109 deletions(-)
+ create mode 100644 ProductPrototype.DbAccess/Extraction/GroupInfo.cs
+ delete mode 100644 ProductPrototype.DbAccess/Extraction/ImportContext.cs
+ create mode 100644 ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+ delete mode 100644 ProductPrototype.DbAccess/Extraction/ProductInfo.cs
+ delete mode 100644 ProductPrototype.DbAccess/Interfaces/IImportStep.cs
+
+diff --git a/ProductPrototype.DbAccess/Extraction/GroupInfo.cs b/ProductPrototype.DbAccess/Extraction/GroupInfo.cs
+new file mode 100644
+index 0000000..3cb811b
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Extraction/GroupInfo.cs
+@@ -0,0 +1,4 @@
++namespace ProductPrototype.DbAccess.Extraction;
++
++/// <summary>One variant group of the page. Its variants will be added here by the variants step.</summary>
++public sealed record GroupInfo(string Header);
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index 153c40e..c2e36a1 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -2,13 +2,17 @@ using HtmlAgilityPack;
+ 
+ namespace ProductPrototype.DbAccess.Extraction;
+ 
+-/// <summary>HTML text in, ProductInfo out. No database and no shared state, so it is safe to run in parallel.</summary>
++/// <summary>
++/// HTML in, plain records out: Load the page once, then one Parse method per entity.
++/// No database and no shared state, so it is safe to run in parallel.
++/// </summary>
+ public sealed class HtmlPageParser(ExtractionConfig config)
+ {
+-    public ProductInfo Parse(string html, string source)
+-    {
+-        var doc = new HtmlDoc(html, source, config);
++    public HtmlDoc Load(string html, string source) => new(html, source, config);
+ 
++    /// <summary>Name, SKU, descriptions and images. Reads first; the only edits (placeholders) come last and touch only the product block.</summary>
++    public ParentInfo ParseParent(HtmlDoc doc)
++    {
+         // 1. Read everything first.
+         var name = doc.Text("ProductTitle")
+             ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
+@@ -16,9 +20,8 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+ 
+         var shortDescription = doc.Text("ShortDescription");
+         var imageUrls = doc.Attributes("ProductImages", "src");
+-        var groupHeaders = doc.Texts("GroupHeaders");
+ 
+-        // 2. Then put placeholders into this call's own copy of the page, so FullDescription can be rendered by the store.
++        // 2. Then put placeholders into the page so FullDescription can be rendered by the store.
+         SetHtml(doc.Node("ProductTitle"), "{product-header-title}");
+         SetHtml(doc.Node("ShortDescription"), "{short-description}");
+         ReplaceColorSwatches(doc);
+@@ -27,9 +30,13 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         var fullDescription = doc.Html("FullDescription")
+             ?? throw new InvalidDataException($"Product block not found ({config.GetXPath("FullDescription")}).");
+ 
+-        return new ProductInfo(source, name, name.Replace(' ', '_'), shortDescription, fullDescription, imageUrls, groupHeaders, descriptionImages);
++        return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription, imageUrls, descriptionImages);
+     }
+ 
++    /// <summary>The variant groups, one per group header, in page order. Variants will be parsed here next.</summary>
++    public List<GroupInfo> ParseGroups(HtmlDoc doc) =>
++        doc.Texts("GroupHeaders").Select(header => new GroupInfo(header)).ToList();
++
+     private static void SetHtml(HtmlNode? node, string html)
+     {
+         if (node != null) node.InnerHtml = html;
+diff --git a/ProductPrototype.DbAccess/Extraction/ImportContext.cs b/ProductPrototype.DbAccess/Extraction/ImportContext.cs
+deleted file mode 100644
+index 7d47018..0000000
+--- a/ProductPrototype.DbAccess/Extraction/ImportContext.cs
++++ /dev/null
+@@ -1,14 +0,0 @@
+-using ProductPrototype.DbAccess.Data.Models;
+-
+-namespace ProductPrototype.DbAccess.Extraction;
+-
+-/// <summary>Carries one page through the import steps. Each step reads what the earlier steps set.</summary>
+-public sealed class ImportContext(ProductInfo info, bool update)
+-{
+-    public ProductInfo Info { get; } = info;
+-    public bool Update { get; } = update;
+-    public Product Parent { get; set; } = null!;   // set by ParentStep; later steps read Parent.Id
+-    public bool IsNew { get; set; }                // the parent was created by this run
+-    public bool Changed { get; set; }              // some step wrote something
+-    public ImportStatus? Result { get; set; }      // a step sets this to end the run early
+-}
+diff --git a/ProductPrototype.DbAccess/Extraction/ParentInfo.cs b/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+new file mode 100644
+index 0000000..0adab92
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+@@ -0,0 +1,11 @@
++namespace ProductPrototype.DbAccess.Extraction;
++
++/// <summary>What the parser found about the parent product. Plain values only, no database types.</summary>
++public sealed record ParentInfo(
++    string Source,
++    string Name,
++    string Sku,
++    string? ShortDescription,
++    string FullDescription,
++    IReadOnlyList<string> ImageUrls,           // product pictures, first one is the main picture
++    IReadOnlyList<string> DescriptionImages);  // images that remain in the full description
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+index 42fe15c..5869585 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+@@ -1,6 +1,6 @@
+ using Microsoft.EntityFrameworkCore;
+ using ProductPrototype.DbAccess.Data;
+-using ProductPrototype.DbAccess.Interfaces;
++using ProductPrototype.DbAccess.Extraction.Steps;
+ using System.Text.Json.Serialization;
+ 
+ namespace ProductPrototype.DbAccess.Extraction;
+@@ -10,8 +10,14 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
+ 
+ public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null);
+ 
+-/// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
+-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, IEnumerable<IImportStep> steps)
++/// <summary>Imports one saved HTML page: each step is called by name, in order, inside one transaction.</summary>
++public sealed class ProductImporter(
++    HtmlPageParser parser,
++    ProductDbContext db,
++    ParentStep parentStep,
++    PictureStep pictureStep,
++    ImageFileStep imageFileStep,
++    GroupingStep groupingStep)
+ {
+     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
+     {
+@@ -36,22 +42,31 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+ 
+     private async Task<ImportResult> ImportFileAsync(string file, bool update, CancellationToken ct)
+     {
+-        // Phase 1: read and parse the whole page in memory. A parse error ends here, before the database is touched.
+-        var info = parser.Parse(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
+-        var ctx = new ImportContext(info, update);
++        var doc = parser.Load(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
+ 
+-        // Phase 2: run the steps in one transaction. Leaving without CommitAsync rolls everything back.
+-        await using var tx = await db.Database.BeginTransactionAsync(ct);
++        // Read before the database is touched: a view-source file or a missing title fails here.
++        var parent = parser.ParseParent(doc);
+ 
+-        foreach (var step in steps)   // registration order is run order
+-        {
+-            await step.RunAsync(ctx, ct);
+-            if (ctx.Result is { } stop) return Result(info, stop);
+-        }
++        await using var tx = await db.Database.BeginTransactionAsync(ct);   // no CommitAsync = rollback
++
++        // 1. Parent: everything else hangs off its Id.
++        var (product, isNew, changed) = await parentStep.RunAsync(parent, update, ct);
++        if (product == null) return Result(parent, ImportStatus.AlreadyExists);
++
++        // 2. Pictures belong to the parent.
++        changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
++
++        // 3. Image files, only when CheckImages is on.
++        changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
++
++        // 4. The variant groups. One pass over the pricing tables will also give the variants, attributes and associated rows.
++        var groups = parser.ParseGroups(doc);
++        changed |= await groupingStep.RunAsync(product, groups, ct);
++        // changed |= await variantStep.RunAsync(product, groups, ct);   // next
+ 
+         await tx.CommitAsync(ct);
+-        return Result(info, ctx.IsNew ? ImportStatus.Created : ctx.Changed ? ImportStatus.Updated : ImportStatus.Unchanged);
++        return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged);
+     }
+ 
+-    private static ImportResult Result(ProductInfo info, ImportStatus status) => new(info.Source, info.Name, info.Sku, status);
++    private static ImportResult Result(ParentInfo parent, ImportStatus status) => new(parent.Source, parent.Name, parent.Sku, status);
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductInfo.cs b/ProductPrototype.DbAccess/Extraction/ProductInfo.cs
+deleted file mode 100644
+index 031544d..0000000
+--- a/ProductPrototype.DbAccess/Extraction/ProductInfo.cs
++++ /dev/null
+@@ -1,12 +0,0 @@
+-namespace ProductPrototype.DbAccess.Extraction;
+-
+-/// <summary>What the parser found on one page. Plain values only, no database types.</summary>
+-public sealed record ProductInfo(
+-    string Source,
+-    string Name,
+-    string Sku,
+-    string? ShortDescription,
+-    string FullDescription,
+-    IReadOnlyList<string> ImageUrls,      // product pictures, first one is the main picture
+-    IReadOnlyList<string> GroupHeaders,   // one per variant group, in page order (ProductGrouping1 options)
+-    IReadOnlyList<string> DescriptionImages);  // images that remain in the full description
+diff --git a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+index 6218df2..69f51da 100644
+--- a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
++++ b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+@@ -2,7 +2,6 @@ using Microsoft.EntityFrameworkCore;
+ using Microsoft.Extensions.DependencyInjection;
+ using ProductPrototype.DbAccess.Data;
+ using ProductPrototype.DbAccess.Extraction.Steps;
+-using ProductPrototype.DbAccess.Interfaces;
+ 
+ namespace ProductPrototype.DbAccess.Extraction;
+ 
+@@ -17,12 +16,12 @@ public static class ServiceCollectionExtensions
+         services.AddScoped<ProductImporter>();
+         services.AddSingleton(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }.WithUserAgent("ProductPrototype/1.0"));
+         services.AddSingleton(new ImageFolder(imageFolder));
+-        // Registration order is run order: the parent first, then what hangs off it.
+-        services.AddScoped<IImportStep, ParentStep>();
+-        services.AddScoped<IImportStep, PictureStep>();
+-        services.AddScoped<IImportStep, ImageFileStep>();
+-        services.AddScoped<IImportStep, GroupingStep>();
+-        // services.AddScoped<IImportStep, VariantStep>();   // next step; registration order is run order
++        // The steps are plain classes; ProductImporter calls them by name, in order.
++        services.AddScoped<ParentStep>();
++        services.AddScoped<PictureStep>();
++        services.AddScoped<ImageFileStep>();
++        services.AddScoped<GroupingStep>();
++        // services.AddScoped<VariantStep>();   // next
+         return services;
+     }
+ 
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/GroupingStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/GroupingStep.cs
+index 1fe8fdf..865b274 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/GroupingStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/GroupingStep.cs
+@@ -1,7 +1,6 @@
+ using Microsoft.EntityFrameworkCore;
+ using ProductPrototype.DbAccess.Data;
+ using ProductPrototype.DbAccess.Data.Models;
+-using ProductPrototype.DbAccess.Interfaces;
+ 
+ namespace ProductPrototype.DbAccess.Extraction.Steps;
+ 
+@@ -9,14 +8,16 @@ namespace ProductPrototype.DbAccess.Extraction.Steps;
+ /// The variant grouping is a property of the parent, shared by all its variants. Each group header on the page
+ /// becomes an option of the "ProductGrouping1" specification attribute, and the parent is linked to those options.
+ /// </summary>
+-public sealed class GroupingStep(ProductDbContext db) : IImportStep
++public sealed class GroupingStep(ProductDbContext db)
+ {
+     private const string GroupingName = "ProductGrouping1";   // name of the group and of the specification attribute
+ 
+-    public async Task RunAsync(ImportContext ctx, CancellationToken ct)
++    /// <returns>True when something was written.</returns>
++    public async Task<bool> RunAsync(Product parent, IReadOnlyList<GroupInfo> groups, CancellationToken ct)
+     {
+-        var headers = ctx.Info.GroupHeaders.ToList();
+-        if (headers.Count == 0) return;
++        var headers = groups.Select(g => g.Header).ToList();
++        if (headers.Count == 0) return false;
++        var changed = false;
+ 
+         // 1. The group and the specification attribute are shared by every product: find or create them by name.
+         var specGroup = await db.SpecificationAttributeGroups.FirstOrDefaultAsync(g => g.Name == GroupingName, ct);
+@@ -24,7 +25,7 @@ public sealed class GroupingStep(ProductDbContext db) : IImportStep
+         {
+             specGroup = new SpecificationAttributeGroup { Name = GroupingName, DisplayOrder = 0 };
+             db.SpecificationAttributeGroups.Add(specGroup);
+-            await Save(ctx, ct);
++            changed |= await Save(ct);
+         }
+ 
+         var attribute = await db.SpecificationAttributes.FirstOrDefaultAsync(a => a.Name == GroupingName, ct);
+@@ -32,7 +33,7 @@ public sealed class GroupingStep(ProductDbContext db) : IImportStep
+         {
+             attribute = new SpecificationAttribute { Name = GroupingName, SpecificationAttributeGroupId = specGroup.Id };
+             db.SpecificationAttributes.Add(attribute);
+-            await Save(ctx, ct);
++            changed |= await Save(ct);
+         }
+ 
+         // 2. One option per group header: find the ones that exist, create the rest.
+@@ -53,11 +54,11 @@ public sealed class GroupingStep(ProductDbContext db) : IImportStep
+                 db.SpecificationAttributeOptions.Add(option);
+                 options.Add(option);
+             }
+-            await Save(ctx, ct);   // new options get their Ids here
++            changed |= await Save(ct);   // new options get their Ids here
+         }
+ 
+         // 3. Link the parent to its options (the ones not linked yet).
+-        var parentId = ctx.Parent.Id;
++        var parentId = parent.Id;
+         var wanted = headers.Select(h => options.First(o => Same(o.Name, h))).ToList();
+         var wantedIds = wanted.Select(o => o.Id).ToList();
+ 
+@@ -76,13 +77,12 @@ public sealed class GroupingStep(ProductDbContext db) : IImportStep
+                 DisplayOrder = i + 1
+             });
+         }
+-        await Save(ctx, ct);
+-    }
++        changed |= await Save(ct);
+ 
+-    private async Task Save(ImportContext ctx, CancellationToken ct)
+-    {
+-        if (await db.SaveChangesAsync(ct) > 0) ctx.Changed = true;
++        return changed;
+     }
+ 
++    private async Task<bool> Save(CancellationToken ct) => await db.SaveChangesAsync(ct) > 0;
++
+     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
+index f8d7a82..d19acf8 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
+@@ -1,5 +1,3 @@
+-using ProductPrototype.DbAccess.Interfaces;
+-
+ namespace ProductPrototype.DbAccess.Extraction.Steps;
+ 
+ /// <summary>Where the image files are saved (the web project's wwwroot, for example).</summary>
+@@ -8,18 +6,20 @@ public sealed record ImageFolder(string Path);
+ /// <summary>
+ /// Saves the images used by the parent's description (and its product pictures) into the image folder,
+ /// keeping the path from the page, e.g. /Images/358-RDEV-001-M.jpg -> {folder}\Images\358-RDEV-001-M.jpg.
+-/// A file that already exists is skipped.
++/// A file that already exists is skipped. Does nothing unless the CheckImages flag is on.
+ /// </summary>
+-public sealed class ImageFileStep(HttpClient http, ExtractionConfig config, ImageFolder folder) : IImportStep
++public sealed class ImageFileStep(HttpClient http, ExtractionConfig config, ImageFolder folder)
+ {
+-    public async Task RunAsync(ImportContext ctx, CancellationToken ct)
++    /// <returns>True when a file was saved.</returns>
++    public async Task<bool> RunAsync(IEnumerable<string> imageUrls, CancellationToken ct)
+     {
+-        if (!config.GetFlag("CheckImages")) return;   // the images are already in the folder
++        if (!config.GetFlag("CheckImages")) return false;   // the images are already in the folder
+ 
+         var baseUri = new Uri(config.GetText("ImageBaseUrl"));
+         var root = Path.GetFullPath(folder.Path);
++        var saved = false;
+ 
+-        foreach (var src in ctx.Info.ImageUrls.Concat(ctx.Info.DescriptionImages).Distinct(StringComparer.OrdinalIgnoreCase))
++        foreach (var src in imageUrls.Distinct(StringComparer.OrdinalIgnoreCase))
+         {
+             // Only images from the site itself, and only inside the image folder.
+             if (!Uri.TryCreate(baseUri, src, out var uri) || Host(uri) != Host(baseUri)) continue;
+@@ -46,8 +46,10 @@ public sealed class ImageFileStep(HttpClient http, ExtractionConfig config, Imag
+                 throw new InvalidOperationException($"Image {uri} could not be downloaded: {ex.Message}", ex);
+             }
+ 
+-            ctx.Changed = true;
++            saved = true;
+         }
++
++        return saved;
+     }
+ 
+     private static string Host(Uri uri) => uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host;
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/ParentStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/ParentStep.cs
+index 2774def..30fdca6 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/ParentStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/ParentStep.cs
+@@ -1,16 +1,15 @@
+ using Microsoft.EntityFrameworkCore;
+ using ProductPrototype.DbAccess.Data;
+ using ProductPrototype.DbAccess.Data.Models;
+-using ProductPrototype.DbAccess.Interfaces;
+ 
+ namespace ProductPrototype.DbAccess.Extraction.Steps;
+ 
+-/// <summary>Creates the parent (grouped) product, or updates it when asked. Later steps use ctx.Parent.Id.</summary>
+-public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : IImportStep
++/// <summary>Creates the parent (grouped) product, or updates it when asked. Later steps use the returned product's Id.</summary>
++public sealed class ParentStep(ProductDbContext db, ExtractionConfig config)
+ {
+-    public async Task RunAsync(ImportContext ctx, CancellationToken ct)
++    /// <returns>Product is null when it already exists and update is off.</returns>
++    public async Task<(Product? Product, bool IsNew, bool Changed)> RunAsync(ParentInfo info, bool update, CancellationToken ct)
+     {
+-        var info = ctx.Info;
+         var now = DateTime.UtcNow;
+ 
+         var parent = await db.Products
+@@ -18,11 +17,7 @@ public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : I
+             .OrderBy(p => p.Id)
+             .FirstOrDefaultAsync(ct);
+ 
+-        if (parent != null && !ctx.Update)
+-        {
+-            ctx.Result = ImportStatus.AlreadyExists;
+-            return;
+-        }
++        if (parent != null && !update) return (null, false, false);
+ 
+         var isNew = parent == null;
+         parent ??= NewParent(now);
+@@ -33,9 +28,6 @@ public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : I
+         parent.ShortDescription = info.ShortDescription;
+         parent.FullDescription = info.FullDescription;
+ 
+-        ctx.Parent = parent;
+-        ctx.IsNew = isNew;
+-
+         if (isNew)
+         {
+             db.Products.Add(parent);
+@@ -43,12 +35,12 @@ public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : I
+         else
+         {
+             db.ChangeTracker.DetectChanges();
+-            if (db.Entry(parent).State != EntityState.Modified) return;   // every value equals the stored one
++            if (db.Entry(parent).State != EntityState.Modified) return (parent, false, false);   // every value equals the stored one
+             parent.UpdatedOnUtc = now;
+         }
+ 
+         await db.SaveChangesAsync(ct);   // the database assigns parent.Id here
+-        ctx.Changed = true;
++        return (parent, isNew, true);
+     }
+ 
+     private Product NewParent(DateTime now) => new()
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/PictureStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/PictureStep.cs
+index b154f9d..40d5a0a 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/PictureStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/PictureStep.cs
+@@ -1,17 +1,18 @@
+ using Microsoft.EntityFrameworkCore;
+ using ProductPrototype.DbAccess.Data;
+ using ProductPrototype.DbAccess.Data.Models;
+-using ProductPrototype.DbAccess.Interfaces;
+ 
+ namespace ProductPrototype.DbAccess.Extraction.Steps;
+ 
+ /// <summary>Pictures belong to the parent: find or create each picture by its file name, then link it to the parent.</summary>
+-public sealed class PictureStep(ProductDbContext db) : IImportStep
++public sealed class PictureStep(ProductDbContext db)
+ {
+-    public async Task RunAsync(ImportContext ctx, CancellationToken ct)
++    /// <returns>True when something was written.</returns>
++    public async Task<bool> RunAsync(Product parent, IReadOnlyList<string> imageUrls, CancellationToken ct)
+     {
+-        var urls = ctx.Info.ImageUrls.ToList();
+-        if (urls.Count == 0) return;
++        var urls = imageUrls.ToList();
++        if (urls.Count == 0) return false;
++        var changed = false;
+ 
+         // Pictures that already exist: one query for all of them.
+         var pictures = await db.Pictures.Where(p => urls.Contains(p.SeoFilename!)).ToListAsync(ct);
+@@ -22,10 +23,10 @@ public sealed class PictureStep(ProductDbContext db) : IImportStep
+             db.Pictures.Add(picture);
+             pictures.Add(picture);
+         }
+-        if (await db.SaveChangesAsync(ct) > 0) ctx.Changed = true;   // new pictures get their Ids here
++        changed |= await db.SaveChangesAsync(ct) > 0;   // new pictures get their Ids here
+ 
+         // Links to this parent that already exist.
+-        var parentId = ctx.Parent.Id;
++        var parentId = parent.Id;
+         var linked = await db.ProductPictureMappings
+             .Where(m => m.ProductId == parentId)
+             .Select(m => m.PictureId)
+@@ -37,7 +38,9 @@ public sealed class PictureStep(ProductDbContext db) : IImportStep
+             if (!linked.Contains(picture.Id))
+                 db.ProductPictureMappings.Add(new ProductPictureMapping { ProductId = parentId, PictureId = picture.Id, DisplayOrder = i });
+         }
+-        if (await db.SaveChangesAsync(ct) > 0) ctx.Changed = true;
++        changed |= await db.SaveChangesAsync(ct) > 0;
++
++        return changed;
+     }
+ 
+     private static bool Same(string? a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+diff --git a/ProductPrototype.DbAccess/Interfaces/IImportStep.cs b/ProductPrototype.DbAccess/Interfaces/IImportStep.cs
+deleted file mode 100644
+index 5df9798..0000000
+--- a/ProductPrototype.DbAccess/Interfaces/IImportStep.cs
++++ /dev/null
+@@ -1,9 +0,0 @@
+-using ProductPrototype.DbAccess.Extraction;
+-
+-namespace ProductPrototype.DbAccess.Interfaces;
+-
+-/// <summary>One entity (or one group of rows) written for a page. Steps run in registration order, inside one transaction.</summary>
+-public interface IImportStep
+-{
+-    Task RunAsync(ImportContext ctx, CancellationToken ct);
+-}
+-- 
+2.43.0
+

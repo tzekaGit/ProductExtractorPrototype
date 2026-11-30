@@ -1,0 +1,219 @@
+From 3bd869d5b7dedf943635f9c9db588867558ea4b3 Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 00:47:31 +0000
+Subject: [PATCH] Add ImageFileStep: save images used by the parent description
+ to the image folder, skipping files that exist
+
+- ImageFileStep downloads ProductImages + DescriptionImages from the site into ImageFolder, keeping the page path
+- only same-site images, only inside the folder; downloaded to .part then moved
+- ProductInfo.DescriptionImages; extraction.json: DescriptionImages XPath and Text:ImageBaseUrl
+- AddProductExtraction takes imageFolder; Web passes Extraction:ImageFolder (default wwwroot)
+---
+ .../Config/extraction.json                    |  6 ++-
+ .../Extraction/ExtractionConfig.cs            |  5 ++
+ .../Extraction/HtmlPageParser.cs              |  3 +-
+ .../Extraction/ProductInfo.cs                 |  3 +-
+ .../Extraction/ServiceCollectionExtensions.cs | 11 +++-
+ .../Extraction/Steps/ImageFileStep.cs         | 52 +++++++++++++++++++
+ ProductPrototype.Web/Program.cs               |  4 +-
+ ProductPrototype.Web/appsettings.json         |  3 +-
+ 8 files changed, 81 insertions(+), 6 deletions(-)
+ create mode 100644 ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
+
+diff --git a/ProductPrototype.DbAccess/Config/extraction.json b/ProductPrototype.DbAccess/Config/extraction.json
+index 975d01d..f42b1e0 100644
+--- a/ProductPrototype.DbAccess/Config/extraction.json
++++ b/ProductPrototype.DbAccess/Config/extraction.json
+@@ -6,7 +6,11 @@
+     "FullDescription": "//div[@id='product']",
+     "ProductImages": "(//div[@id='product']//img[contains(@src, '-M.')])[1]",   // remove the trailing [1] to take every -M image
+     "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2",
+-    "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]"
++    "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]",
++    "DescriptionImages": "//div[@id='product']//img"   // read after the swatches are replaced, so only images that stay in the description
++  },
++  "Text": {
++    "ImageBaseUrl": "https://www.belson.com/"
+   },
+   "Number": {
+     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
+diff --git a/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs b/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
+index 645914f..dc85848 100644
+--- a/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
++++ b/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
+@@ -6,6 +6,7 @@ namespace ProductPrototype.DbAccess.Extraction;
+ public sealed class ExtractionConfig
+ {
+     public Dictionary<string, string> XPath { get; set; } = new();
++    public Dictionary<string, string> Text { get; set; } = new();
+     public Dictionary<string, int> Number { get; set; } = new();
+     public List<string> ProductPages { get; set; } = [];
+     public static ExtractionConfig Load(string path)
+@@ -20,6 +21,7 @@ public sealed class ExtractionConfig
+         }) ?? throw new InvalidDataException($"Extraction config is empty: {path}");
+ 
+         cfg.XPath = new(cfg.XPath, StringComparer.OrdinalIgnoreCase);
++        cfg.Text = new(cfg.Text, StringComparer.OrdinalIgnoreCase);
+         cfg.Number = new(cfg.Number, StringComparer.OrdinalIgnoreCase);
+         return cfg;
+     }
+@@ -27,6 +29,9 @@ public sealed class ExtractionConfig
+     public string GetXPath(string name) => XPath.TryGetValue(name, out var v)
+         ? v : throw new KeyNotFoundException($"XPath '{name}' is not defined in extraction.json.");
+ 
++    public string GetText(string name) => Text.TryGetValue(name, out var v)
++        ? v : throw new KeyNotFoundException($"Text '{name}' is not defined in extraction.json.");
++
+     public int GetNumber(string name) => Number.TryGetValue(name, out var v)
+         ? v : throw new KeyNotFoundException($"Number '{name}' is not defined in extraction.json.");
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index bfe4522..153c40e 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -22,11 +22,12 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         SetHtml(doc.Node("ProductTitle"), "{product-header-title}");
+         SetHtml(doc.Node("ShortDescription"), "{short-description}");
+         ReplaceColorSwatches(doc);
++        var descriptionImages = doc.Attributes("DescriptionImages", "src");   // after the swatches are gone
+ 
+         var fullDescription = doc.Html("FullDescription")
+             ?? throw new InvalidDataException($"Product block not found ({config.GetXPath("FullDescription")}).");
+ 
+-        return new ProductInfo(source, name, name.Replace(' ', '_'), shortDescription, fullDescription, imageUrls, groupHeaders);
++        return new ProductInfo(source, name, name.Replace(' ', '_'), shortDescription, fullDescription, imageUrls, groupHeaders, descriptionImages);
+     }
+ 
+     private static void SetHtml(HtmlNode? node, string html)
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductInfo.cs b/ProductPrototype.DbAccess/Extraction/ProductInfo.cs
+index eb15590..031544d 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductInfo.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductInfo.cs
+@@ -8,4 +8,5 @@ public sealed record ProductInfo(
+     string? ShortDescription,
+     string FullDescription,
+     IReadOnlyList<string> ImageUrls,      // product pictures, first one is the main picture
+-    IReadOnlyList<string> GroupHeaders);  // one per variant group, in page order (ProductGrouping1 options)
++    IReadOnlyList<string> GroupHeaders,   // one per variant group, in page order (ProductGrouping1 options)
++    IReadOnlyList<string> DescriptionImages);  // images that remain in the full description
+diff --git a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+index 3158665..6218df2 100644
+--- a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
++++ b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+@@ -9,17 +9,26 @@ namespace ProductPrototype.DbAccess.Extraction;
+ public static class ServiceCollectionExtensions
+ {
+     /// <summary>One call from the host registers everything the extraction needs.</summary>
+-    public static IServiceCollection AddProductExtraction(this IServiceCollection services, string connectionString, string configPath)
++    public static IServiceCollection AddProductExtraction(this IServiceCollection services, string connectionString, string configPath, string imageFolder)
+     {
+         services.AddSingleton(ExtractionConfig.Load(configPath));
+         services.AddSingleton<HtmlPageParser>();
+         services.AddDbContext<ProductDbContext>(o => o.UseSqlServer(connectionString));
+         services.AddScoped<ProductImporter>();
++        services.AddSingleton(new HttpClient { Timeout = TimeSpan.FromSeconds(30) }.WithUserAgent("ProductPrototype/1.0"));
++        services.AddSingleton(new ImageFolder(imageFolder));
+         // Registration order is run order: the parent first, then what hangs off it.
+         services.AddScoped<IImportStep, ParentStep>();
+         services.AddScoped<IImportStep, PictureStep>();
++        services.AddScoped<IImportStep, ImageFileStep>();
+         services.AddScoped<IImportStep, GroupingStep>();
+         // services.AddScoped<IImportStep, VariantStep>();   // next step; registration order is run order
+         return services;
+     }
++
++    private static HttpClient WithUserAgent(this HttpClient client, string userAgent)
++    {
++        client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
++        return client;
++    }
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
+new file mode 100644
+index 0000000..326d4a9
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Extraction/Steps/ImageFileStep.cs
+@@ -0,0 +1,52 @@
++using ProductPrototype.DbAccess.Interfaces;
++
++namespace ProductPrototype.DbAccess.Extraction.Steps;
++
++/// <summary>Where the image files are saved (the web project's wwwroot, for example).</summary>
++public sealed record ImageFolder(string Path);
++
++/// <summary>
++/// Saves the images used by the parent's description (and its product pictures) into the image folder,
++/// keeping the path from the page, e.g. /Images/358-RDEV-001-M.jpg -> {folder}\Images\358-RDEV-001-M.jpg.
++/// A file that already exists is skipped.
++/// </summary>
++public sealed class ImageFileStep(HttpClient http, ExtractionConfig config, ImageFolder folder) : IImportStep
++{
++    public async Task RunAsync(ImportContext ctx, CancellationToken ct)
++    {
++        var baseUri = new Uri(config.GetText("ImageBaseUrl"));
++        var root = Path.GetFullPath(folder.Path);
++
++        foreach (var src in ctx.Info.ImageUrls.Concat(ctx.Info.DescriptionImages).Distinct(StringComparer.OrdinalIgnoreCase))
++        {
++            // Only images from the site itself, and only inside the image folder.
++            if (!Uri.TryCreate(baseUri, src, out var uri) || Host(uri) != Host(baseUri)) continue;
++
++            var relative = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
++            var target = Path.GetFullPath(Path.Combine(root, relative));
++            if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
++
++            if (File.Exists(target)) continue;   // already saved: skip
++
++            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
++            try
++            {
++                using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
++                response.EnsureSuccessStatusCode();
++
++                var temp = target + ".part";   // written aside, so a half-downloaded file is never mistaken for a saved one
++                await using (var file = File.Create(temp))
++                    await response.Content.CopyToAsync(file, ct);
++                File.Move(temp, target, overwrite: true);
++            }
++            catch (HttpRequestException ex)
++            {
++                throw new InvalidOperationException($"Image {uri} could not be downloaded: {ex.Message}", ex);
++            }
++
++            ctx.Changed = true;
++        }
++    }
++
++    private static string Host(Uri uri) => uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host;
++}
+diff --git a/ProductPrototype.Web/Program.cs b/ProductPrototype.Web/Program.cs
+index daa4637..38b43a3 100644
+--- a/ProductPrototype.Web/Program.cs
++++ b/ProductPrototype.Web/Program.cs
+@@ -9,7 +9,9 @@ builder.Services.AddProductExtraction(
+     connectionString: config.GetConnectionString("Belson4.91")
+         ?? throw new InvalidOperationException("Connection string 'Belson4.91' is missing in appsettings.json."),
+     configPath: config["Extraction:ConfigPath"]
+-        ?? Path.Combine(AppContext.BaseDirectory, "Config", "extraction.json"));
++        ?? Path.Combine(AppContext.BaseDirectory, "Config", "extraction.json"),
++    // Relative paths (e.g. "wwwroot") are resolved against the project folder.
++    imageFolder: Path.GetFullPath(config["Extraction:ImageFolder"] ?? "wwwroot", builder.Environment.ContentRootPath));
+ 
+ var app = builder.Build();
+ 
+diff --git a/ProductPrototype.Web/appsettings.json b/ProductPrototype.Web/appsettings.json
+index 551533a..2416f96 100644
+--- a/ProductPrototype.Web/appsettings.json
++++ b/ProductPrototype.Web/appsettings.json
+@@ -10,6 +10,7 @@
+     "Belson4.91": "Server=.;Database=Belson4.91;Trusted_Connection=True;TrustServerCertificate=True"
+   },
+   "Extraction": {
+-    "HtmlFolder": "..\\TestData"
++    "HtmlFolder": "..\\TestData",
++    "ImageFolder": "wwwroot"
+   }
+ }
+-- 
+2.43.0
+

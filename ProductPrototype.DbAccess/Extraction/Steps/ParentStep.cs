@@ -1,16 +1,14 @@
 using Microsoft.EntityFrameworkCore;
 using ProductPrototype.DbAccess.Data;
 using ProductPrototype.DbAccess.Data.Models;
-using ProductPrototype.DbAccess.Interfaces;
 
 namespace ProductPrototype.DbAccess.Extraction.Steps;
 
 /// <summary>Creates the parent (grouped) product, or updates it when asked. Later steps use ctx.Parent.Id.</summary>
-public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : IImportStep
+public sealed class ParentStep(ProductDbContext db, ExtractionConfig config)
 {
-    public async Task RunAsync(ImportContext ctx, CancellationToken ct)
+    public async Task<(Product? Product, bool IsNew, bool Changed)> RunAsync(ParentInfo info, bool update, CancellationToken ct)
     {
-        var info = ctx.Info;
         var now = DateTime.UtcNow;
 
         var parent = await db.Products
@@ -18,11 +16,7 @@ public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : I
             .OrderBy(p => p.Id)
             .FirstOrDefaultAsync(ct);
 
-        if (parent != null && !ctx.Update)
-        {
-            ctx.Result = ImportStatus.AlreadyExists;
-            return;
-        }
+        if (parent != null && !update) return (null, false, false);
 
         var isNew = parent == null;
         parent ??= NewParent(now);
@@ -33,9 +27,6 @@ public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : I
         parent.ShortDescription = info.ShortDescription;
         parent.FullDescription = info.FullDescription;
 
-        ctx.Parent = parent;
-        ctx.IsNew = isNew;
-
         if (isNew)
         {
             db.Products.Add(parent);
@@ -43,12 +34,12 @@ public sealed class ParentStep(ProductDbContext db, ExtractionConfig config) : I
         else
         {
             db.ChangeTracker.DetectChanges();
-            if (db.Entry(parent).State != EntityState.Modified) return;   // every value equals the stored one
+            if (db.Entry(parent).State != EntityState.Modified) return (parent, false, false);   // every value equals the stored one
             parent.UpdatedOnUtc = now;
         }
 
         await db.SaveChangesAsync(ct);   // the database assigns parent.Id here
-        ctx.Changed = true;
+        return (parent, isNew, true);
     }
 
     private Product NewParent(DateTime now) => new()
