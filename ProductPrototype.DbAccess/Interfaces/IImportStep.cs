@@ -1,4 +1,4 @@
-\xef\xbb\xbfusing ProductPrototype.DbAccess.Extraction;
+using ProductPrototype.DbAccess.Extraction;
 
 namespace ProductPrototype.DbAccess.Interfaces;
 

@@ -1,4 +1,5 @@
-\xef\xbb\xbfusing HtmlAgilityPack;
+
+using HtmlAgilityPack;
 using System.Text.RegularExpressions;
 
 namespace ProductPrototype.DbAccess.Extraction;
