@@ -51,8 +51,7 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
     /// One option per name (the variant group headers of the page). The ones that exist for this attribute are reused
     /// (one query), the missing ones are created. Returns the options in the order of the names.
     /// </summary>
-    public async Task<(List<SpecificationAttributeOption> Options, bool Changed)> RunSpecsOptionAsync(
-        SpecificationAttribute attribute, IReadOnlyList<string> names, CancellationToken ct)
+    public async Task<(List<SpecificationAttributeOption> Options, bool Changed)> RunSpecsOptionAsync(SpecificationAttribute attribute, IReadOnlyList<string> names, CancellationToken ct)
     {
         var wanted = names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (wanted.Count == 0) return (new List<SpecificationAttributeOption>(), false);

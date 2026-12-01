@@ -26,6 +26,24 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
     }
 
+    public VariantInfo ParseVariant(HtmlDoc doc)
+    {
+        // 1. Get parent name and variant SKU from the page, then make a variant name that is unique for this variant.
+        var name = doc.Text("ProductTitle")
+            ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
+
+        if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
+
+        // 2. The SKU is the only unique identifier for a variant, so it must be present.
+        var skusPath = config.GetString("SKU");
+        var skuNode = doc.Node(skusPath);
+        var sku = skuNode?.GetAttributeValue("value", null) ?? skuNode?.InnerText;
+        var variantName = name.Replace(' ', '_') + "-" + sku;
+
+        // 3. return variant info.
+        return new VariantInfo(doc.Source, variantName, sku);
+    }
+
     /// <summary>The variant groups, one per group header, in page order. The variants will be added to each group next.</summary>
     public List<GroupInfo> ParseGroups(HtmlDoc doc) =>
         doc.Texts("GroupHeaders").Select(header => new GroupInfo(header)).ToList();

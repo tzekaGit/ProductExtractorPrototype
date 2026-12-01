@@ -55,6 +55,12 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
 
         changed |= groupChanged | attributeChanged | optionsChanged | mappingsChanged;
 
+        // 1. Variant: everything else hangs off its Id.
+        var variant = parser.ParseVariant(doc);
+
+        var (variantProduct, isNewVariant, variantChanged) = await parentStep.RunVariantAsync(variant, product.Id, update, ct);
+        if (variantProduct == null) return VariantResult(variant, ImportStatus.AlreadyExists);
+        changed |= variantChanged;
 
         // // 3. Pictures belong to the parent.
         // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
@@ -70,4 +76,5 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
     }
 
     private static ImportResult Result(ParentInfo info, ImportStatus status) => new(info.Source, info.Name, info.Sku, status);
+    private static ImportResult VariantResult(VariantInfo info, ImportStatus status) => new(info.Source, info.Name, info.Sku, status);
 }

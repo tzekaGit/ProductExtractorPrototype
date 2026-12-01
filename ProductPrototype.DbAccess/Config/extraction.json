@@ -5,18 +5,22 @@
     "ShortDescription": "(//div[@id='product']//p[contains(concat(' ', normalize-space(@class), ' '), ' justify ')])[1]",
     "FullDescription": "//div[@id='product']",
     "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]",
-    "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2"
+    "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2",
+    "SKU": ".//td[contains(@class,'model')]"
   },
   "Number": {
     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
     "ProductTemplateId": 2, // set to the id of your grouped-product template
     "OrderMinimumQuantity": 1,
     "OrderMaximumQuantity": 10,
-    "AttributeTypeId": 0
+    "AttributeTypeId": 0,
+    "ProductTypeId": 5
   },
   "String": {
-    "SpecificationAttributeGroupName": "ProductGrouping1",
-    "SpecificationAttributeName": "ProductGrouping1"
+    "VariantSpecificationAttributeGroupName": "ProductGrouping1",
+    "SpecificationAttributeName": "ProductGrouping1",
+    "TableSpecificationAttributeGroupName": "TableColumn1",
+    "TableSpecificationAttributeName": "TableColumn1"
   },
   "Boolean": {
     "AllowFiltering": false,
