@@ -39,6 +39,7 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         // Read before the database is touched: a view-source file or a missing title fails here.
         var parent = parser.ParseParent(doc);
         await using var tx = await db.Database.BeginTransactionAsync(ct);   // no CommitAsync = rollback
+
         // 1. Parent: everything else hangs off its Id.
         var (product, isNew, changed) = await parentStep.RunAsync(parent, update, ct);
         if (product == null) return Result(parent, ImportStatus.AlreadyExists);

@@ -1,0 +1,301 @@
+From 4ff9aa0845b7f0ed861813326148e8ee75936d16 Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 01:34:36 +0000
+Subject: [PATCH] Specification options for every group header; link the parent
+ to all of them
+
+- ParseGroups reads the group headers (new GroupHeaders XPath, GroupInfo, HtmlDoc.Texts)
+- RunSpecsOptionAsync takes the attribute and the header names: one query for existing options, creates the missing ones
+- RunSpecMappingsAsync links the product to all options in one query, skipping existing links
+- extraction.json: sections match ExtractionConfig (String, Boolean); SpecificationAttributeName added
+- ExtractionConfig.Load: Boolean dictionary is case-insensitive too
+---
+ .../Config/extraction.json                    |  12 ++-
+ .../Extraction/ExtractionConfig.cs            |   1 +
+ .../Extraction/GroupInfo.cs                   |   4 +
+ .../Extraction/HtmlDoc.cs                     |   9 ++
+ .../Extraction/HtmlPageParser.cs              |   4 +
+ .../Extraction/ProductImporter.cs             |  25 ++---
+ .../Extraction/Steps/SpecificationStep.cs     | 101 +++++++++++-------
+ 7 files changed, 95 insertions(+), 61 deletions(-)
+ create mode 100644 ProductPrototype.DbAccess/Extraction/GroupInfo.cs
+
+diff --git a/ProductPrototype.DbAccess/Config/extraction.json b/ProductPrototype.DbAccess/Config/extraction.json
+index 36a377e..838236b 100644
+--- a/ProductPrototype.DbAccess/Config/extraction.json
++++ b/ProductPrototype.DbAccess/Config/extraction.json
+@@ -4,7 +4,8 @@
+     "ProductTitle": "//div[@class='productHeaderTitle']/h1",
+     "ShortDescription": "(//div[@id='product']//p[contains(concat(' ', normalize-space(@class), ' '), ' justify ')])[1]",
+     "FullDescription": "//div[@id='product']",
+-    "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]"
++    "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]",
++    "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2"
+   },
+   "Number": {
+     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
+@@ -14,11 +15,12 @@
+     "AttributeTypeId": 0
+   },
+   "String": {
+-    "AllowFiltering": "false",
+-    "ShowOnProductPage": "false",
++    "SpecificationAttributeGroupName": "ProductGrouping1",
++    "SpecificationAttributeName": "ProductGrouping1"
+   },
+-  "Bool": {
+-    "SpecificationAttributeGroupName": "ProductGrouping1"
++  "Boolean": {
++    "AllowFiltering": false,
++    "ShowOnProductPage": false
+   },
+   "ProductPages": [
+     "Classic-Style-Park-Bench-with-Perforated-Pattern-Steel",
+diff --git a/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs b/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
+index 3d65549..6ab5a92 100644
+--- a/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
++++ b/ProductPrototype.DbAccess/Extraction/ExtractionConfig.cs
+@@ -24,6 +24,7 @@ public sealed class ExtractionConfig
+         cfg.XPath = new(cfg.XPath, StringComparer.OrdinalIgnoreCase);
+         cfg.Number = new(cfg.Number, StringComparer.OrdinalIgnoreCase);
+         cfg.String = new(cfg.String, StringComparer.OrdinalIgnoreCase);
++        cfg.Boolean = new(cfg.Boolean, StringComparer.OrdinalIgnoreCase);
+         return cfg;
+     }
+ 
+diff --git a/ProductPrototype.DbAccess/Extraction/GroupInfo.cs b/ProductPrototype.DbAccess/Extraction/GroupInfo.cs
+new file mode 100644
+index 0000000..2a50391
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Extraction/GroupInfo.cs
+@@ -0,0 +1,4 @@
++namespace ProductPrototype.DbAccess.Extraction;
++
++/// <summary>One variant group of the page, e.g. "Flat Park Bench | 6' Length". Its variants will be added here by the variants step.</summary>
++public sealed record GroupInfo(string Header);
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlDoc.cs b/ProductPrototype.DbAccess/Extraction/HtmlDoc.cs
+index efc775d..ea49c45 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlDoc.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlDoc.cs
+@@ -34,6 +34,15 @@ public sealed class HtmlDoc
+     public string? Text(string xpathName, HtmlNode? within = null) =>
+         Node(xpathName, within) is { } n ? Spaces.Replace(HtmlEntity.DeEntitize(n.InnerText), " ").Trim() : null;
+ 
++    /// <summary>Text of every match: whitespace collapsed, empty ones skipped, duplicates removed, page order kept.</summary>
++    public List<string> Texts(string xpathName, HtmlNode? within = null)
++    {
++        var nodes = (within ?? _root).SelectNodes(_config.GetXPath(xpathName));
++        if (nodes == null) return [];
++        return nodes.Select(n => Spaces.Replace(HtmlEntity.DeEntitize(n.InnerText), " ").Trim())
++                    .Where(t => t.Length > 0).Distinct().ToList();
++    }
++
+     /// <summary>Inner HTML with whitespace collapsed.</summary>
+     public string? Html(string xpathName, HtmlNode? within = null) =>
+         Node(xpathName, within) is { } n ? Spaces.Replace(n.InnerHtml.ReplaceLineEndings(), " ").Trim() : null;
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index 84e8d8a..bb3084c 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -26,6 +26,10 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
+     }
+ 
++    /// <summary>The variant groups, one per group header, in page order. The variants will be added to each group next.</summary>
++    public List<GroupInfo> ParseGroups(HtmlDoc doc) =>
++        doc.Texts("GroupHeaders").Select(header => new GroupInfo(header)).ToList();
++
+     private static void SetHtml(HtmlNode? node, string html)
+     {
+         if (node != null) node.InnerHtml = html;
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+index 6a144cd..024558c 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+@@ -43,21 +43,16 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+         var (product, isNew, changed) = await parentStep.RunAsync(parent, update, ct);
+         if (product == null) return Result(parent, ImportStatus.AlreadyExists);
+ 
+-        // 2. The specification group is shared by every product: find it, or create it.
++        // 2. The specification group and attribute are shared by every product: find them, or create them.
+         var (specGroup, groupChanged) = await specificationStep.RunAsync(ct);
+-        changed |= groupChanged;
++        var (specAttribute, attributeChanged) = await specificationStep.RunSpecsAsync(specGroup, ct);
+ 
+-        // 2. The specification attribute is shared by many product: find it, or create it.
+-        var (specAttribute, specChanged) = await specificationStep.RunSpecsAsync(specGroup, ct);
+-        changed |= specChanged;
++        // 3. One option per variant group header on this page (e.g. "Flat Park Bench | 6' Length"); the parent is linked to all of them.
++        var groups = parser.ParseGroups(doc);
++        var (options, optionsChanged) = await specificationStep.RunSpecsOptionAsync(specAttribute, groups.Select(g => g.Header).ToList(), ct);
++        var mappingsChanged = await specificationStep.RunSpecMappingsAsync(product, options, ct);
+ 
+-        // 2. Create  specification attribute option: find it, or create it.
+-        var (specAttributeoption, specOptionChanged) = await specificationStep.RunSpecsOptionAsync(specAttribute.Id, ct);
+-        changed |= specOptionChanged;
+-
+-        // 2. Create  specification attribute mapping: find it, or create it.
+-        var (specAttributemapping, specMappingChanged) = await specificationStep.RunSpecMappingsAsync(product.Id, specAttributeoption.Id, ct);
+-        changed |= specMappingChanged;
++        changed |= groupChanged | attributeChanged | optionsChanged | mappingsChanged;
+ 
+ 
+         // // 3. Pictures belong to the parent.
+@@ -66,10 +61,8 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+         //// 4. Image files, only when CheckImages is on.
+         // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
+ 
+-        //// 5. The variant groups. One pass over the pricing tables will also give the variants, attributes and associated rows.
+-        //  var groups = parser.ParseGroups(doc);
+-        //  changed |= await groupingStep.RunAsync(product, groups, ct);
+-        // changed |= await variantStep.RunAsync(product, groups, ct);   // next
++        //// 5. The variants of each group (next): the pricing walk will fill each GroupInfo with its variant rows.
++        // changed |= await variantStep.RunAsync(product, groups, ct);
+ 
+         await tx.CommitAsync(ct);
+         return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged);
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
+index 11d0998..3551354 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
+@@ -4,9 +4,14 @@ using ProductPrototype.DbAccess.Data.Models;
+ 
+ namespace ProductPrototype.DbAccess.Extraction.Steps;
+ 
+-/// <summary>The specification group shared by every product: find it by name, or create it.</summary>
++/// <summary>
++/// Everything about specifications, one table per method, in the order their Ids are needed:
++/// group -> attribute -> options -> product mappings. The first three are shared definitions (find or create);
++/// the mappings belong to one product.
++/// </summary>
+ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig config)
+ {
++    /// <summary>The specification group shared by every product: find it by name, or create it.</summary>
+     public async Task<(SpecificationAttributeGroup Group, bool Changed)> RunAsync(CancellationToken ct)
+     {
+         var name = config.GetString("SpecificationAttributeGroupName");
+@@ -24,14 +29,14 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
+         return (group, true);
+     }
+ 
++    /// <summary>The specification attribute shared by every product: find it by name, or create it in the group.</summary>
+     public async Task<(SpecificationAttribute SpecificationAttribute, bool Changed)> RunSpecsAsync(SpecificationAttributeGroup group, CancellationToken ct)
+     {
+         var name = config.GetString("SpecificationAttributeName");
+ 
+         var specification = await db.SpecificationAttributes
+-            .Where(g => g.Name == name)
+-            .OrderBy(g => g.Id)
+-            .OrderBy(g => g.DisplayOrder)
++            .Where(a => a.Name == name)
++            .OrderBy(a => a.Id)
+             .FirstOrDefaultAsync(ct);
+ 
+         if (specification != null) return (specification, false);   // shared definition: reuse it
+@@ -42,51 +47,67 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
+         return (specification, true);
+     }
+ 
+-    public async Task<(SpecificationAttributeOption SpecificationAttributeOptions, bool Changed)> RunSpecsOptionAsync(int specAttrId, CancellationToken ct)
++    /// <summary>
++    /// One option per name (the variant group headers of the page). The ones that exist for this attribute are reused
++    /// (one query), the missing ones are created. Returns the options in the order of the names.
++    /// </summary>
++    public async Task<(List<SpecificationAttributeOption> Options, bool Changed)> RunSpecsOptionAsync(
++        SpecificationAttribute attribute, IReadOnlyList<string> names, CancellationToken ct)
+     {
+-        var name = config.GetString("SpecificationAttributeName");
++        var wanted = names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
++        if (wanted.Count == 0) return (new List<SpecificationAttributeOption>(), false);
+ 
+-        var specOption = await db.SpecificationAttributeOptions
+-            .Where(g => g.Name == name)
+-            .OrderBy(g => g.Id)
+-            .OrderBy(g => g.DisplayOrder)
+-            .FirstOrDefaultAsync(ct);
++        var options = await db.SpecificationAttributeOptions
++            .Where(o => o.SpecificationAttributeId == attribute.Id && wanted.Contains(o.Name))
++            .ToListAsync(ct);
+ 
+-        if (specOption != null) return (specOption, false);   // shared definition: reuse it
+-
+-        specOption = new SpecificationAttributeOption
++        var missing = wanted.Where(n => !options.Any(o => Same(o.Name, n))).ToList();
++        if (missing.Count > 0)
+         {
+-            Name = name,
+-            SpecificationAttributeId = specAttrId,
+-            DisplayOrder = 0
+-        };
+-        db.SpecificationAttributeOptions.Add(specOption);
+-        await db.SaveChangesAsync(ct);               // the database assigns specOption.Id here
+-        return (specOption, true);
++            var order = await db.SpecificationAttributeOptions
++                .Where(o => o.SpecificationAttributeId == attribute.Id)
++                .MaxAsync(o => (int?)o.DisplayOrder, ct) ?? 0;
++
++            foreach (var name in missing)
++            {
++                var option = new SpecificationAttributeOption { SpecificationAttributeId = attribute.Id, Name = name, DisplayOrder = ++order };
++                db.SpecificationAttributeOptions.Add(option);
++                options.Add(option);
++            }
++            await db.SaveChangesAsync(ct);           // the database assigns the new options' Ids here
++        }
++
++        return (wanted.Select(n => options.First(o => Same(o.Name, n))).ToList(), missing.Count > 0);
+     }
+ 
+-    public async Task<(ProductSpecificationAttributeMapping ProdSpecAttrMapping, bool Changed)> RunSpecMappingsAsync(int productIdId, int specAttrOptionId, CancellationToken ct)
++    /// <summary>Links the product to each option (Product_SpecificationAttribute_Mapping), skipping the links that exist.</summary>
++    public async Task<bool> RunSpecMappingsAsync(Product product, IReadOnlyList<SpecificationAttributeOption> options, CancellationToken ct)
+     {
++        var productId = product.Id;
++        var optionIds = options.Select(o => o.Id).ToList();
+ 
+-        var prodSpecAttrMapping = await db.ProductSpecificationAttributeMappings
+-            .Where(g => g.ProductId == productIdId && g.SpecificationAttributeOptionId == specAttrOptionId)
+-            .OrderBy(g => g.Id)
+-            .OrderBy(g => g.DisplayOrder)
+-            .FirstOrDefaultAsync(ct);
++        var linked = await db.ProductSpecificationAttributeMappings
++            .Where(m => m.ProductId == productId && optionIds.Contains(m.SpecificationAttributeOptionId))
++            .Select(m => m.SpecificationAttributeOptionId)
++            .ToListAsync(ct);
+ 
+-        if (prodSpecAttrMapping != null) return (prodSpecAttrMapping, false);   // shared definition: reuse it
+-
+-        prodSpecAttrMapping = new ProductSpecificationAttributeMapping
++        for (var i = 0; i < options.Count; i++)
+         {
+-            ProductId = productIdId,
+-            SpecificationAttributeOptionId = specAttrOptionId,
+-            ShowOnProductPage = config.GetBool("ShowOnProductPage"),
+-            AllowFiltering = config.GetBool("AllowFiltering"),
+-            DisplayOrder = 0
+-
+-        };
+-        db.ProductSpecificationAttributeMappings.Add(prodSpecAttrMapping);
+-        await db.SaveChangesAsync(ct);               // the database assigns prodSpecAttrMapping.Id here
+-        return (prodSpecAttrMapping, true);
++            if (linked.Contains(options[i].Id)) continue;
++
++            db.ProductSpecificationAttributeMappings.Add(new ProductSpecificationAttributeMapping
++            {
++                ProductId = productId,
++                SpecificationAttributeOptionId = options[i].Id,
++                AttributeTypeId = config.GetNumber("AttributeTypeId"),
++                ShowOnProductPage = config.GetBool("ShowOnProductPage"),
++                AllowFiltering = config.GetBool("AllowFiltering"),
++                DisplayOrder = i + 1
++            });
++        }
++
++        return await db.SaveChangesAsync(ct) > 0;
+     }
++
++    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+ }
+-- 
+2.43.0
+
