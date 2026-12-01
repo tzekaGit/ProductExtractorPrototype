@@ -5,7 +5,7 @@ using ProductPrototype.DbAccess.Data.Models;
 namespace ProductPrototype.DbAccess.Extraction.Steps;
 
 /// <summary>Creates the parent (grouped) product, or updates it when asked. Later steps use ctx.Parent.Id.</summary>
-public sealed class ParentStep(ProductDbContext db, ExtractionConfig config)
+public sealed class ProductStep(ProductDbContext db, ExtractionConfig config)
 {
     public async Task<(Product? Product, bool IsNew, bool Changed)> RunAsync(ParentInfo info, bool update, CancellationToken ct)
     {

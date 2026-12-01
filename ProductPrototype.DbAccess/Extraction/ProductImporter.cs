@@ -10,7 +10,7 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
 public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null);
 
 /// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ParentStep parentStep, SpecificationStep specificationStep)
+public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep parentStep, SpecificationStep specificationStep)
 {
     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
     {

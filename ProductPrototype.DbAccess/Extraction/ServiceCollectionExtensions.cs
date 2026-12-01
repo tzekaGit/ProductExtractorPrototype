@@ -15,7 +15,7 @@ public static class ServiceCollectionExtensions
         services.AddDbContext<ProductDbContext>(o => o.UseSqlServer(connectionString));
         services.AddScoped<ProductImporter>();
         services.AddScoped<SpecificationStep>();
-        services.AddScoped<ParentStep>();
+        services.AddScoped<ProductStep>();
 
         // services.AddScoped<VariantStep>();   // next
         return services;
