@@ -6,6 +6,12 @@ namespace ProductPrototype.DbAccess.Extraction;
 public sealed class HtmlPageParser(ExtractionConfig config)
 {
     public HtmlDoc Load(string html, string source) => new(html, source, config);
+    /// <summary>
+    /// Parse the page's HTML and return the parent product info.
+    /// </summary>
+    /// <param name="doc"></param>
+    /// <returns></returns>
+    /// <exception cref="InvalidDataException"></exception>
     public ParentInfo ParseParent(HtmlDoc doc)
     {
         // 1. Read everything first.
@@ -25,23 +31,51 @@ public sealed class HtmlPageParser(ExtractionConfig config)
 
         return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
     }
-
-    public VariantInfo ParseVariant(HtmlDoc doc)
+    /// <summary>
+    /// Parse the page's HTML and return the variant info.
+    /// </summary>
+    /// <param name="doc"></param>
+    /// <returns></returns>
+    /// <exception cref="InvalidDataException"></exception>
+    public List<VariantInfo> ParseVariants(HtmlDoc doc)
     {
         // 1. Get parent name and variant SKU from the page, then make a variant name that is unique for this variant.
         var name = doc.Text("ProductTitle")
             ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
-
         if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
 
-        // 2. The SKU is the only unique identifier for a variant, so it must be present.
-        var skusPath = config.GetString("SKU");
-        var skuNode = doc.Node(skusPath);
-        var sku = skuNode?.GetAttributeValue("value", null) ?? skuNode?.InnerText;
-        var variantName = name.Replace(' ', '_') + "-" + sku;
+        // 2. Get variant tables.
+        var xpath = config.GetXPath("VariantTables");
+        var allTables = doc.Node(xpath)
+                         ?? throw new InvalidDataException($"variant tables not found ({xpath}).");
+        var skuNode = null as HtmlNode;
+        string sku = string.Empty;
+        string variantName = string.Empty;
+        List<VariantInfo> variantInfos = new List<VariantInfo>();
+        VariantInfo? variantInfo = default;
+
+        //loop through all child nodes of the parent node to find the table with id starting with "pricingTable_"
+        for (var i = 0; i < allTables.ChildNodes.Count; i++)
+        {
+            var table = allTables.ChildNodes[i];
+            var variantXpath = config.GetXPath("VariantRow");
+
+            if (table.SelectSingleNode(variantXpath) != null && table.Name == "table" && table.Attributes["id"] != null && table.Attributes["id"].Value.StartsWith("pricingTable_"))
+            {
+                skuNode = table.SelectSingleNode(".//input[@name='sku']");
+                if (skuNode != null)
+                {
+                    sku = skuNode.GetAttributeValue("value", null) ?? skuNode.InnerText;
+                    variantName = name.Replace(' ', '_') + "-" + sku;
+
+                }
+                variantInfo = new VariantInfo(doc.Source, variantName, sku);
+                variantInfos.Add(variantInfo);
+            }
+        }
 
         // 3. return variant info.
-        return new VariantInfo(doc.Source, variantName, sku);
+        return variantInfos;
     }
 
     /// <summary>The variant groups, one per group header, in page order. The variants will be added to each group next.</summary>

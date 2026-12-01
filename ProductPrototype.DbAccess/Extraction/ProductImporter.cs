@@ -48,19 +48,29 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         var (specGroup, groupChanged) = await specificationStep.RunAsync(ct);
         var (specAttribute, attributeChanged) = await specificationStep.RunSpecsAsync(specGroup, ct);
 
-        // 3. One option per variant group header on this page (e.g. "Flat Park Bench | 6' Length"); the parent is linked to all of them.
+        // 3. One option per variants group header on this page (e.g. "Flat Park Bench | 6' Length"); the parent is linked to all of them.
         var groups = parser.ParseGroups(doc);
         var (options, optionsChanged) = await specificationStep.RunSpecsOptionAsync(specAttribute, groups.Select(g => g.Header).ToList(), ct);
         var mappingsChanged = await specificationStep.RunSpecMappingsAsync(product, options, ct);
 
         changed |= groupChanged | attributeChanged | optionsChanged | mappingsChanged;
 
-        // 1. Variant: everything else hangs off its Id.
-        var variant = parser.ParseVariant(doc);
+        // 4. Get the variants info from the product tables.
+        //The variants groups of this page are now linked to the parent, and each gro
 
-        var (variantProduct, isNewVariant, variantChanged) = await parentStep.RunVariantAsync(variant, product.Id, update, ct);
-        if (variantProduct == null) return VariantResult(variant, ImportStatus.AlreadyExists);
-        changed |= variantChanged;
+
+        // 5. Save each variant to product table, linked to the parent. The variant's name is made unique by appending the SKU.
+        var variantInfos = parser.ParseVariants(doc);
+
+        foreach (var variantInfo in variantInfos)
+        {
+            var (variant, isNewVariant, variantChanged) = await parentStep.RunVariantAsync(variantInfo, product.Id, update, ct);
+            if (variant == null) return VariantResult(variantInfo, ImportStatus.AlreadyExists);
+            changed |= variantChanged;
+        }
+
+
+
 
         // // 3. Pictures belong to the parent.
         // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
@@ -68,7 +78,7 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         //// 4. Image files, only when CheckImages is on.
         // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
 
-        //// 5. The variants of each group (next): the pricing walk will fill each GroupInfo with its variant rows.
+        //// 5. The variants of each group (next): the pricing walk will fill each GroupInfo with its variants rows.
         // changed |= await variantStep.RunAsync(product, groups, ct);
 
         await tx.CommitAsync(ct);

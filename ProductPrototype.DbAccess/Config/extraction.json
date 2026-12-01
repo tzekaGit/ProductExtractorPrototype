@@ -6,6 +6,8 @@
     "FullDescription": "//div[@id='product']",
     "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]",
     "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2",
+    "VariantTables": "//div[@id='pricing']/table[not(contains(concat(' ', normalize-space(@class), ' '), ' hiddenModels '))]",
+    "VariantRow": "//self::table[contains(@class, 'description')]",
     "SKU": ".//td[contains(@class,'model')]"
   },
   "Number": {
