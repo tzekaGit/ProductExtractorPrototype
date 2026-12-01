@@ -6,7 +6,7 @@ namespace ProductPrototype.DbAccess.Extraction.Steps;
 
 /// <summary>
 /// Everything about specifications, one table per method, in the order their Ids are needed:
-/// group -> attribute -> options -> product mappings. The first three are shared definitions (find or create);
+/// group -> specAttr -> options -> product mappings. The first three are shared definitions (find or create);
 /// the mappings belong to one product.
 /// </summary>
 public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig config)
@@ -29,7 +29,7 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
         return (group, true);
     }
 
-    /// <summary>The specification attribute shared by every product: find it by name, or create it in the group.</summary>
+    /// <summary>The specification specAttr shared by every product: find it by name, or create it in the group.</summary>
     public async Task<(SpecificationAttribute SpecificationAttribute, bool Changed)> RunSpecsAsync(SpecificationAttributeGroup group, CancellationToken ct)
     {
         var name = config.GetString("SpecificationAttributeName");
@@ -48,7 +48,7 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
     }
 
     /// <summary>
-    /// One option per name (the variant group headers of the page). The ones that exist for this attribute are reused
+    /// One option per name (the variant group headers of the page). The ones that exist for this specAttr are reused
     /// (one query), the missing ones are created. Returns the options in the order of the names.
     /// </summary>
     public async Task<(List<SpecificationAttributeOption> Options, bool Changed)> RunSpecsOptionAsync(SpecificationAttribute attribute, IReadOnlyList<string> names, CancellationToken ct)
@@ -107,6 +107,42 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
 
         return await db.SaveChangesAsync(ct) > 0;
     }
+
+    /// <summary>
+    /// One option per name (the variant group headers of the page). The ones that exist for this specAttr are reused
+    /// (one query), the missing ones are created. Returns the options in the order of the names.
+    /// </summary>
+    public async Task<(List<SpecificationAttributeOption> Options, bool Changed)> RunVariantSpecsOptionAsync(List<SpecificationAttributeOptionsInfo> specAttrs, IReadOnlyList<string> names, CancellationToken ct)
+    {
+        List<SpecificationAttributeOption> options = default;
+        foreach (var specAttr in specAttrs)
+        {
+            var wanted = names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (wanted.Count == 0) return (new List<SpecificationAttributeOption>(), false);
+
+            options = await db.SpecificationAttributeOptions
+                         .Where(o => wanted.Contains(o.Name))
+                         .ToListAsync(ct);
+
+            var missing = wanted.Where(n => !options.Any(o => Same(o.Name, n))).ToList();
+            if (missing.Count > 0)
+            {
+                var order = await db.SpecificationAttributeOptions
+                                    .Where(o => o.Name == specAttr.Name)
+                                    .MaxAsync(o => (int?)o.DisplayOrder, ct) ?? 0;
+
+                foreach (var name in missing)
+                {
+                    var option = new SpecificationAttributeOption { Name = name, DisplayOrder = ++order };
+                    db.SpecificationAttributeOptions.Add(option);
+                    options.Add(option);
+                }
+                await db.SaveChangesAsync(ct);           // the database assigns the new options' Ids here
+            }
+        }
+        return (options, true);
+    }
+
 
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 }

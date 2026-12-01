@@ -78,6 +78,34 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         return variantInfos;
     }
 
+    public List<SpecificationAttributeOptionsInfo> ParseVariantSpecifications(HtmlDoc doc)
+    {
+        var variantSpecificationInfos = new List<SpecificationAttributeOptionsInfo>();
+        // Get the variant specification tables
+        var xpath = config.GetXPath("VariantSpecificationTables");
+        var allTables = doc.Node(xpath)
+                         ?? throw new InvalidDataException($"variant specification tables not found ({xpath}).");
+        // Loop through all child nodes of the parent node to find the table with id starting with "specificationTable_"
+        for (var i = 0; i < allTables.ChildNodes.Count; i++)
+        {
+            var table = allTables.ChildNodes[i];
+            var variantSpecXpath = config.GetXPath("VariantSpecificationRow");
+            if (table.SelectSingleNode(variantSpecXpath) != null && table.Name == "table" && table.Attributes["id"] != null && table.Attributes["id"].Value.StartsWith("specificationTable_"))
+            {
+                var specNameNode = table.SelectSingleNode(".//td[@class='spec-name']");
+                var specValueNode = table.SelectSingleNode(".//td[@class='spec-value']");
+                if (specNameNode != null && specValueNode != null)
+                {
+                    var specName = specNameNode.InnerText.Trim();
+                    var specValue = specValueNode.InnerText.Trim();
+                    var variantSpecInfo = new SpecificationAttributeOptionsInfo(doc.Source, specName, specValue, i);
+                    variantSpecificationInfos.Add(variantSpecInfo);
+                }
+            }
+        }
+        return variantSpecificationInfos;
+    }
+
     /// <summary>The variant groups, one per group header, in page order. The variants will be added to each group next.</summary>
     public List<GroupInfo> ParseGroups(HtmlDoc doc) =>
         doc.Texts("GroupHeaders").Select(header => new GroupInfo(header)).ToList();
