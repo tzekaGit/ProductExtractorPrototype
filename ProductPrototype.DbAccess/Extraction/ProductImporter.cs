@@ -44,21 +44,16 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         var (product, isNew, changed) = await parentStep.RunAsync(parent, update, ct);
         if (product == null) return Result(parent, ImportStatus.AlreadyExists);
 
-        // 2. The specification group is shared by every product: find it, or create it.
+        // 2. The specification group and attribute are shared by every product: find them, or create them.
         var (specGroup, groupChanged) = await specificationStep.RunAsync(ct);
-        changed |= groupChanged;
+        var (specAttribute, attributeChanged) = await specificationStep.RunSpecsAsync(specGroup, ct);
 
-        // 2. The specification attribute is shared by many product: find it, or create it.
-        var (specAttribute, specChanged) = await specificationStep.RunSpecsAsync(specGroup, ct);
-        changed |= specChanged;
+        // 3. One option per variant group header on this page (e.g. "Flat Park Bench | 6' Length"); the parent is linked to all of them.
+        var groups = parser.ParseGroups(doc);
+        var (options, optionsChanged) = await specificationStep.RunSpecsOptionAsync(specAttribute, groups.Select(g => g.Header).ToList(), ct);
+        var mappingsChanged = await specificationStep.RunSpecMappingsAsync(product, options, ct);
 
-        // 2. Create  specification attribute option: find it, or create it.
-        var (specAttributeoption, specOptionChanged) = await specificationStep.RunSpecsOptionAsync(specAttribute.Id, ct);
-        changed |= specOptionChanged;
-
-        // 2. Create  specification attribute mapping: find it, or create it.
-        var (specAttributemapping, specMappingChanged) = await specificationStep.RunSpecMappingsAsync(product.Id, specAttributeoption.Id, ct);
-        changed |= specMappingChanged;
+        changed |= groupChanged | attributeChanged | optionsChanged | mappingsChanged;
 
 
         // // 3. Pictures belong to the parent.
@@ -67,10 +62,8 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         //// 4. Image files, only when CheckImages is on.
         // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
 
-        //// 5. The variant groups. One pass over the pricing tables will also give the variants, attributes and associated rows.
-        //  var groups = parser.ParseGroups(doc);
-        //  changed |= await groupingStep.RunAsync(product, groups, ct);
-        // changed |= await variantStep.RunAsync(product, groups, ct);   // next
+        //// 5. The variants of each group (next): the pricing walk will fill each GroupInfo with its variant rows.
+        // changed |= await variantStep.RunAsync(product, groups, ct);
 
         await tx.CommitAsync(ct);
         return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged);

@@ -4,7 +4,8 @@
     "ProductTitle": "//div[@class='productHeaderTitle']/h1",
     "ShortDescription": "(//div[@id='product']//p[contains(concat(' ', normalize-space(@class), ' '), ' justify ')])[1]",
     "FullDescription": "//div[@id='product']",
-    "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]"
+    "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]",
+    "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2"
   },
   "Number": {
     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
@@ -14,11 +15,12 @@
     "AttributeTypeId": 0
   },
   "String": {
-    "AllowFiltering": "false",
-    "ShowOnProductPage": "false",
+    "SpecificationAttributeGroupName": "ProductGrouping1",
+    "SpecificationAttributeName": "ProductGrouping1"
   },
-  "Bool": {
-    "SpecificationAttributeGroupName": "ProductGrouping1"
+  "Boolean": {
+    "AllowFiltering": false,
+    "ShowOnProductPage": false
   },
   "ProductPages": [
     "Classic-Style-Park-Bench-with-Perforated-Pattern-Steel",

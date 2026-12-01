@@ -34,6 +34,15 @@ public sealed class HtmlDoc
     public string? Text(string xpathName, HtmlNode? within = null) =>
         Node(xpathName, within) is { } n ? Spaces.Replace(HtmlEntity.DeEntitize(n.InnerText), " ").Trim() : null;
 
+    /// <summary>Text of every match: whitespace collapsed, empty ones skipped, duplicates removed, page order kept.</summary>
+    public List<string> Texts(string xpathName, HtmlNode? within = null)
+    {
+        var nodes = (within ?? _root).SelectNodes(_config.GetXPath(xpathName));
+        if (nodes == null) return [];
+        return nodes.Select(n => Spaces.Replace(HtmlEntity.DeEntitize(n.InnerText), " ").Trim())
+                    .Where(t => t.Length > 0).Distinct().ToList();
+    }
+
     /// <summary>Inner HTML with whitespace collapsed.</summary>
     public string? Html(string xpathName, HtmlNode? within = null) =>
         Node(xpathName, within) is { } n ? Spaces.Replace(n.InnerHtml.ReplaceLineEndings(), " ").Trim() : null;

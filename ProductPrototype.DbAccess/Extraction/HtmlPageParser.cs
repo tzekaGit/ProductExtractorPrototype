@@ -26,6 +26,10 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
     }
 
+    /// <summary>The variant groups, one per group header, in page order. The variants will be added to each group next.</summary>
+    public List<GroupInfo> ParseGroups(HtmlDoc doc) =>
+        doc.Texts("GroupHeaders").Select(header => new GroupInfo(header)).ToList();
+
     private static void SetHtml(HtmlNode? node, string html)
     {
         if (node != null) node.InnerHtml = html;
