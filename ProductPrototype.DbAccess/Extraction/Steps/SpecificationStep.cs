@@ -108,41 +108,5 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
         return await db.SaveChangesAsync(ct) > 0;
     }
 
-    /// <summary>
-    /// One option per name (the variant group headers of the page). The ones that exist for this specAttr are reused
-    /// (one query), the missing ones are created. Returns the options in the order of the names.
-    /// </summary>
-    public async Task<(List<SpecificationAttributeOption> Options, bool Changed)> RunVariantSpecsOptionAsync(List<SpecificationAttributeOptionsInfo> specAttrs, IReadOnlyList<string> names, CancellationToken ct)
-    {
-        List<SpecificationAttributeOption> options = default;
-        foreach (var specAttr in specAttrs)
-        {
-            var wanted = names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            if (wanted.Count == 0) return (new List<SpecificationAttributeOption>(), false);
-
-            options = await db.SpecificationAttributeOptions
-                         .Where(o => wanted.Contains(o.Name))
-                         .ToListAsync(ct);
-
-            var missing = wanted.Where(n => !options.Any(o => Same(o.Name, n))).ToList();
-            if (missing.Count > 0)
-            {
-                var order = await db.SpecificationAttributeOptions
-                                    .Where(o => o.Name == specAttr.Name)
-                                    .MaxAsync(o => (int?)o.DisplayOrder, ct) ?? 0;
-
-                foreach (var name in missing)
-                {
-                    var option = new SpecificationAttributeOption { Name = name, DisplayOrder = ++order };
-                    db.SpecificationAttributeOptions.Add(option);
-                    options.Add(option);
-                }
-                await db.SaveChangesAsync(ct);           // the database assigns the new options' Ids here
-            }
-        }
-        return (options, true);
-    }
-
-
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 }

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using HtmlAgilityPack;
 
 namespace ProductPrototype.DbAccess.Extraction;
@@ -37,128 +39,88 @@ public sealed class HtmlPageParser(ExtractionConfig config)
     /// <param name="doc"></param>
     /// <returns></returns>
     /// <exception cref="InvalidDataException"></exception>
-    public List<VariantInfo> ParseVariants(HtmlDoc doc)
+    /// <summary>
+    /// Walks the pricing tables once, in page order. A header table starts a group, a row with MinVariantColumns cells or more
+    /// is a variant, a row with MaxAssociatedColumns cells or fewer is an associated product of the variant before it.
+    /// </summary>
+    public List<VariantInfo> ParseVariants(HtmlDoc doc, string parentName)
     {
-        // 1. Get parent name and variant SKU from the page, then make a variant name that is unique for this variant.
-        var name = doc.Text("ProductTitle")
-            ?? throw new InvalidDataException($"Product title not found ({config.GetXPath("ProductTitle")}).");
-        if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
+        var tables = doc.Nodes("VariantTables")
+            ?? throw new InvalidDataException($"Pricing tables not found ({config.GetXPath("VariantTables")}).");
 
-        // 2. Get variant tables.
-        var xpath = config.GetXPath("VariantTables");
-        var allTables = doc.Node(xpath)
-                         ?? throw new InvalidDataException($"variant tables not found ({xpath}).");
-        var skuNode = null as HtmlNode;
-        string sku = string.Empty;
-        string variantName = string.Empty;
-        List<VariantInfo> variantInfos = new List<VariantInfo>();
-        VariantInfo? variantInfo = default;
+        var headerXPath = config.GetXPath("GroupHeaderTable");
+        var rowXPath = config.GetXPath("VariantRow");
+        var cellsXPath = config.GetXPath("TableColumnCounter");
+        var minVariantColumns = config.GetNumber("MinVariantColumns");
+        var maxAssociatedColumns = config.GetNumber("MaxAssociatedColumns");
+        var associatedPrice = new Regex(config.GetString("AssociatedPricePattern"));
 
-        //loop through all child nodes of the parent node to find the table with id starting with "pricingTable_"
-        for (var i = 0; i < allTables.ChildNodes.Count; i++)
+        var variants = new List<VariantInfo>();
+        var groupIndex = -1;          // position of the current group header
+        int? lastVariantIndex = null; // the variant an associated table belongs to
+
+        foreach (var table in tables)
         {
-            var table = allTables.ChildNodes[i];
-            var tableColumnCountXpath = config.GetXPath("VariantTableColumnCount");
-            var columnCount = table.SelectNodes(tableColumnCountXpath)?.Count ?? 0;
-            variantInfo = ParseVariantInfo(table, i, isAssociated: columnCount <= 5);
-            variantInfos.Add(variantInfo);
+            if (table.SelectSingleNode(headerXPath) != null) { groupIndex++; continue; }
+            if (table.SelectSingleNode(rowXPath) == null) continue;   // quick-ship terms, bulk inquiry and similar tables
+
+            var columns = table.SelectNodes(cellsXPath)?.Count ?? 0;
+            if (columns >= minVariantColumns)
+            {
+                var variant = ParseVariant(table, doc.Source, variants.Count, groupIndex, parentName);
+                variants.Add(variant);
+                lastVariantIndex = variant.Index;
+            }
+            else if (columns <= maxAssociatedColumns)
+            {
+                if (lastVariantIndex == null)
+                    throw new InvalidDataException($"An associated product comes before any variant (row {variants.Count}).");
+                variants.Add(ParseAssociated(table, doc.Source, variants.Count, groupIndex, lastVariantIndex.Value, associatedPrice));
+            }
         }
 
-        // 3. return variant info.
-        return variantInfos;
+        return variants;
     }
-    public VariantInfo ParseVariantInfo(HtmlNode table, int i, bool isAssociated = false)
+
+    private VariantInfo ParseVariant(HtmlNode table, string source, int index, int groupIndex, string parentName)
     {
-        var variantXpath = config.GetXPath("VariantRow");
-        var weightNode = table.SelectSingleNode(".//td[contains(@class,'lbs')]");
-        VariantInfo variantInfo = default;
+        var sku = ReadSku(table, index);
 
+        // One price cell: the price. Two: the first is the old price and the last is the price.
+        var prices = table.SelectNodes(config.GetXPath("VariantPrice"))?.Select(n => ToNumber(n.InnerText)).Where(p => p > 0).ToList()
+                     ?? new List<decimal>();
 
-        if (table.SelectSingleNode(variantXpath) != null && table.Name == "table")
-        {
-            string sku = string.Empty;
-            var skuNode = table.SelectSingleNode(".//input[@name='sku']");
-            string variantName = string.Empty;
-            decimal weight = 0;
-            decimal price = 0;
-            decimal oldPrice = 0;
-
-            // 3. Get the SKU from the input field if it exists, otherwise from the table cell.
-            if (skuNode != null)
-            {
-                sku = skuNode.GetAttributeValue("value", null) ?? skuNode.InnerText;
-                variantName = variantName.Replace(' ', '_') + "-" + sku;
-
-
-            }
-            // 4. Get the weight from the table if it exists.
-            if (weightNode != null)
-            {
-                var weightText = weightNode.InnerText.Replace("&nbsp;", "")
-                                                     .Replace("(", "")
-                                                     .Replace(")", "")
-                                                     .Replace("lbs", "").Trim();
-
-                if (decimal.TryParse(weightText, out decimal w))
-                    weight = w;
-            }
-
-            // Price
-            var priceXpath = config.GetXPath("VariantPrice");
-            var priceNodes = table.SelectNodes(priceXpath);
-
-
-            foreach (var priceNode in priceNodes)
-            {
-                if (priceNode != null)
-                {
-                    var priceText = priceNode.InnerText.Replace("$", "").Trim();
-                    if (decimal.TryParse(priceText, out decimal p))
-                    {
-                        if (price == 0)
-                            price = p;
-                        else
-                        {
-                            oldPrice = price;
-                            price = p;
-                        }
-                    }
-                }
-            }
-
-            variantInfo = new VariantInfo(HtmlNode.HtmlNodeTypeNameText, variantName, sku, weight, price, oldPrice, isAssociated);
-        }
-        return variantInfo;
+        return new VariantInfo(source, index, groupIndex, null,
+            Name: $"{parentName.Replace(' ', '_')}-{sku}",          // made unique by appending the SKU
+            Sku: sku,
+            Weight: ToNumber(table.SelectSingleNode(config.GetXPath("VariantWeight"))?.InnerText),
+            Price: prices.Count > 0 ? prices[^1] : 0,
+            OldPrice: prices.Count > 1 ? prices[0] : 0,
+            IsAssociated: false);
     }
 
-
-    public List<SpecificationAttributeOptionsInfo> ParseVariantSpecifications(HtmlDoc doc)
+    private VariantInfo ParseAssociated(HtmlNode table, string source, int index, int groupIndex, int variantIndex, Regex pricePattern)
     {
-        var variantSpecificationInfos = new List<SpecificationAttributeOptionsInfo>();
-        // Get the variant specification tables
-        var xpath = config.GetXPath("VariantSpecificationTables");
-        var allTables = doc.Node(xpath)
-                         ?? throw new InvalidDataException($"variant specification tables not found ({xpath}).");
-        // Loop through all child nodes of the parent node to find the table with id starting with "specificationTable_"
-        for (var i = 0; i < allTables.ChildNodes.Count; i++)
-        {
-            var table = allTables.ChildNodes[i];
-            var variantSpecXpath = config.GetXPath("VariantSpecificationRow");
-            if (table.SelectSingleNode(variantSpecXpath) != null && table.Name == "table" && table.Attributes["id"] != null && table.Attributes["id"].Value.StartsWith("specificationTable_"))
-            {
-                var specNameNode = table.SelectSingleNode(".//td[@class='spec-name']");
-                var specValueNode = table.SelectSingleNode(".//td[@class='spec-value']");
-                if (specNameNode != null && specValueNode != null)
-                {
-                    var specName = specNameNode.InnerText.Trim();
-                    var specValue = specValueNode.InnerText.Trim();
-                    var variantSpecInfo = new SpecificationAttributeOptionsInfo(doc.Source, specName, specValue, i);
-                    variantSpecificationInfos.Add(variantSpecInfo);
-                }
-            }
-        }
-        return variantSpecificationInfos;
+        var sku = ReadSku(table, index);
+        var name = Clean(table.SelectSingleNode(config.GetXPath("AssociatedName"))?.InnerText);   // shared by many pages, so no parent name in it
+        var detail = Clean(table.SelectSingleNode(config.GetXPath("AssociatedDetail"))?.InnerText);
+        var price = pricePattern.Match(detail) is { Success: true } m ? ToNumber(m.Groups[1].Value) : 0;
+
+        return new VariantInfo(source, index, groupIndex, variantIndex,
+            Name: name.Length > 0 ? name : sku, Sku: sku, Weight: 0, Price: price, OldPrice: 0, IsAssociated: true);
     }
+
+    private string ReadSku(HtmlNode table, int index)
+    {
+        var sku = Clean(table.SelectSingleNode(config.GetXPath("VariantSku"))?.InnerText);
+        return sku.Length > 0 ? sku : throw new InvalidDataException($"The pricing table {index} has no SKU ({config.GetXPath("VariantSku")}).");
+    }
+
+    private static string Clean(string? text) => Regex.Replace(HtmlEntity.DeEntitize(text ?? ""), @"\s+", " ").Trim();
+
+    // "$1,234.50" -> 1234.50, "(49 lbs)" -> 49, nothing -> 0
+    private static decimal ToNumber(string? text) =>
+        decimal.TryParse(Regex.Replace(HtmlEntity.DeEntitize(text ?? ""), @"[^0-9.]", ""), NumberStyles.Number, CultureInfo.InvariantCulture, out var n) ? n : 0;
 
     /// <summary>The variant groups, one per group header, in page order. The variants will be added to each group next.</summary>
     public List<GroupInfo> ParseGroups(HtmlDoc doc) =>

@@ -42,33 +42,78 @@ public sealed class ProductStep(ProductDbContext db, ExtractionConfig config)
         return (parent, isNew, true);
     }
 
-    public async Task<(Product? Variant, bool IsNew, bool Changed)> RunVariantAsync(VariantInfo info, int parentGroupedProductId, bool update, CancellationToken ct)
+    /// <summary>
+    /// All variants and associated products of the page in one batch: one query for their SKUs, one save for the new ones.
+    /// A variant is a child of the parent (ParentGroupedProductId = parent.Id); an associated product is a standalone
+    /// product (0) that is created once and reused. Returns the products by VariantInfo.Index, so the temporary page
+    /// keys become real Ids here.
+    /// </summary>
+    public async Task<(Dictionary<int, Product> ByIndex, bool Changed, List<string> Warnings)> RunVariantsAsync(
+        IReadOnlyList<VariantInfo> infos, Product parent, bool update, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
+        var warnings = new List<string>();
+        var skus = infos.Select(v => v.Sku).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-        var variant = await db.Products
-                             .Where(p => p.Sku == info.Sku && p.ParentGroupedProductId == 0)
-                             .OrderBy(p => p.Id)
-                             .FirstOrDefaultAsync(ct);
+        // Every SKU of the page, whatever its parent: shared products are found and reused.
+        var products = await db.Products.Where(p => skus.Contains(p.Sku)).ToListAsync(ct);
 
-        if (variant != null && !update) return (null, false, false);
-
-        var isNew = variant == null;
-        variant ??= NewVariant(info, now, parentGroupedProductId);
-        if (isNew)
+        foreach (var info in infos)
         {
-            db.Products.Add(variant);
+            var product = products.FirstOrDefault(p => Same(p.Sku, info.Sku));   // also finds one added a moment ago in this loop
+
+            if (product == null)
+            {
+                product = NewVariant(info, now, info.IsAssociated ? 0 : parent.Id);
+                db.Products.Add(product);
+                products.Add(product);
+            }
+            else if (!info.IsAssociated && product.ParentGroupedProductId != parent.Id)
+            {
+                // The same SKU on another product (for example the umbrellas of a picnic table): reuse it, but say so.
+                var message = $"SKU {info.Sku} already belongs to product {product.ParentGroupedProductId}; reused, not added to this parent.";
+                if (!warnings.Contains(message)) warnings.Add(message);
+            }
+            else if (update && !info.IsAssociated)
+            {
+                ApplyValues(product, info);   // only the variants of this parent; a shared associated product is left alone
+            }
         }
-        else
+
+        db.ChangeTracker.DetectChanges();
+        var entries = db.ChangeTracker.Entries<Product>().Where(e => e.Entity.Id != parent.Id).ToList();
+        foreach (var entry in entries.Where(e => e.State == EntityState.Modified)) entry.Entity.UpdatedOnUtc = now;
+
+        var changed = entries.Any(e => e.State is EntityState.Added or EntityState.Modified);
+        if (changed) await db.SaveChangesAsync(ct);   // the database assigns the new Ids here
+
+        var byIndex = infos.ToDictionary(i => i.Index, i => products.First(p => Same(p.Sku, i.Sku)));
+        return (byIndex, changed, warnings);
+    }
+
+    /// <summary>Links each associated product to the variant it follows (RelatedProduct), skipping the links that exist.</summary>
+    public async Task<bool> RunRelatedProductsAsync(IReadOnlyList<VariantInfo> infos, IReadOnlyDictionary<int, Product> byIndex, CancellationToken ct)
+    {
+        var links = infos.Where(i => i.ParentIndex != null)
+            .Select(i => (From: byIndex[i.ParentIndex!.Value].Id, To: byIndex[i.Index].Id))   // temporary keys -> real Ids
+            .Distinct()
+            .ToList();
+        if (links.Count == 0) return false;
+
+        var fromIds = links.Select(l => l.From).Distinct().ToList();
+        var existing = await db.RelatedProducts
+            .Where(r => fromIds.Contains(r.ProductId1))
+            .Select(r => new { r.ProductId1, r.ProductId2 })
+            .ToListAsync(ct);
+
+        var order = 0;
+        foreach (var (fromId, toId) in links)
         {
-            db.ChangeTracker.DetectChanges();
-            if (db.Entry(variant).State != EntityState.Modified) return (variant, false, false);   // every value equals the stored one
-            variant.UpdatedOnUtc = now;
+            if (existing.Any(e => e.ProductId1 == fromId && e.ProductId2 == toId)) continue;
+            db.RelatedProducts.Add(new RelatedProduct { ProductId1 = fromId, ProductId2 = toId, DisplayOrder = order++ });
         }
 
-        await db.SaveChangesAsync(ct);   // the database assigns parent.Id here
-        return (variant, isNew, true);
-
+        return await db.SaveChangesAsync(ct) > 0;
     }
 
     private Product NewParent(DateTime now) => new()
@@ -86,20 +131,35 @@ public sealed class ProductStep(ProductDbContext db, ExtractionConfig config)
         CreatedOnUtc = now,
         UpdatedOnUtc = now
     };
-    private Product NewVariant(VariantInfo info, DateTime now, int parentGroupedProductId) => new()
+    private Product NewVariant(VariantInfo info, DateTime now, int parentGroupedProductId)
     {
-        ParentGroupedProductId = parentGroupedProductId,
-        Sku = info.Sku,
-        Name = info.Name,
-        Published = true,
-        Deleted = false,
-        ProductTypeId = config.GetNumber("ProductTypeId"),
-        CreatedOnUtc = DateTime.UtcNow,
-        UpdatedOnUtc = DateTime.UtcNow,
-        OrderMinimumQuantity = 1,
-        OrderMaximumQuantity = 10,
-        ShowOnHomepage = true,
-        AvailableStartDateTimeUtc = DateTime.UtcNow,
-        DisplayOrder = 0      // Optional: can set based on element order
-    };
+        var product = new Product
+        {
+            ParentGroupedProductId = parentGroupedProductId,
+            ProductTypeId = config.GetNumber("ProductTypeId"),
+            VisibleIndividually = info.IsAssociated,   // grouped children are shown through the parent; an associated product is standalone
+            Published = true,
+            Deleted = false,
+            ShowOnHomepage = true,
+            OrderMinimumQuantity = config.GetNumber("OrderMinimumQuantity"),
+            OrderMaximumQuantity = config.GetNumber("OrderMaximumQuantity"),
+            AvailableStartDateTimeUtc = now,
+            CreatedOnUtc = now,
+            UpdatedOnUtc = now,
+            DisplayOrder = info.Index                  // the order on the page
+        };
+        ApplyValues(product, info);
+        return product;
+    }
+
+    private static void ApplyValues(Product product, VariantInfo info)
+    {
+        product.Name = info.Name;
+        product.Sku = info.Sku;
+        product.Price = info.Price;
+        product.OldPrice = info.OldPrice;
+        product.Weight = info.Weight;
+    }
+
+    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 }

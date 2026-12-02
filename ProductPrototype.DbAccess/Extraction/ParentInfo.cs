@@ -2,7 +2,18 @@ namespace ProductPrototype.DbAccess.Extraction;
 
 /// <summary>What the parser found on one page. Plain values only, no database types.</summary>
 public sealed record ParentInfo(string Source, string Name, string Sku, string? ShortDescription, string FullDescription);
-public sealed record VariantInfo(string Source, string Name, string Sku, decimal weight, decimal Price, decimal OldPrice, bool IsAssociated);
-
-public sealed record SpecificationAttributeInfo(string Source, string Name, string Value, int DisplayOrder);
-public sealed record SpecificationAttributeOptionsInfo(string Source, string Name, string Value, int DisplayOrder);
+/// <summary>
+/// A variant (or an associated product) of the page. Index, GroupIndex and ParentIndex are temporary keys:
+/// the position on the page. After the save they are replaced by the real database Ids.
+/// </summary>
+public sealed record VariantInfo(
+    string Source,
+    int Index,             // position among all variant rows of the page
+    int GroupIndex,        // position of its group header
+    int? ParentIndex,      // for an associated product: Index of the variant it follows
+    string Name,
+    string Sku,
+    decimal Weight,
+    decimal Price,
+    decimal OldPrice,
+    bool IsAssociated);

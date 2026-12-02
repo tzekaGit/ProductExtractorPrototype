@@ -7,10 +7,14 @@
     "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]",
     "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2",
     "VariantTables": "//div[@id='pricing']/table[not(contains(concat(' ', normalize-space(@class), ' '), ' hiddenModels '))]",
-    "VariantRow": "//self::table[contains(@class, 'description')]",
-    "VariantPrice": ".//td[contains(@class,'model')]",
+    "GroupHeaderTable": "self::table[starts-with(@class, 'pt')]",
+    "VariantRow": "self::table[contains(@class, 'description')]",
     "TableColumnCounter": "./tr[1]/td | ./tr[1]/th",
-    "Price": ".//td[contains(@class,'price')]"
+    "VariantSku": ".//td[starts-with(@class, 'model') or starts-with(@class, 'ocModel')]",
+    "VariantWeight": ".//td[starts-with(@class, 'lbs')]",
+    "VariantPrice": ".//td[contains(@class, 'price')]",
+    "AssociatedName": ".//td[@class='ocDetail']//b",
+    "AssociatedDetail": ".//td[@class='ocDetail']"
   },
   "Number": {
     "ParentProductTypeId": 10, // nopCommerce: 10 = grouped product
@@ -19,13 +23,15 @@
     "OrderMaximumQuantity": 10,
     "AttributeTypeId": 0,
     "ProductTypeId": 5,
-    "VariantMaxTabs": 5
+    "MinVariantColumns": 5, // a table row with this many cells or more is a variant
+    "MaxAssociatedColumns": 4 // a table row with this many cells or fewer is an associated product
   },
   "String": {
-    "VariantSpecificationAttributeGroupName": "ProductGrouping1",
+    "SpecificationAttributeGroupName": "ProductGrouping1",
     "SpecificationAttributeName": "ProductGrouping1",
     "TableSpecificationAttributeGroupName": "TableColumn1",
-    "TableSpecificationAttributeName": "TableColumn1"
+    "TableSpecificationAttributeName": "TableColumn1",
+    "AssociatedPricePattern": "\\$(\\d+(?:\\.\\d+)?)" // "$45/each" -> 45
   },
   "Boolean": {
     "AllowFiltering": false,
