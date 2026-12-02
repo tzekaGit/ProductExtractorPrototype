@@ -58,25 +58,79 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         for (var i = 0; i < allTables.ChildNodes.Count; i++)
         {
             var table = allTables.ChildNodes[i];
-            var variantXpath = config.GetXPath("VariantRow");
-
-            if (table.SelectSingleNode(variantXpath) != null && table.Name == "table" && table.Attributes["id"] != null && table.Attributes["id"].Value.StartsWith("pricingTable_"))
-            {
-                skuNode = table.SelectSingleNode(".//input[@name='sku']");
-                if (skuNode != null)
-                {
-                    sku = skuNode.GetAttributeValue("value", null) ?? skuNode.InnerText;
-                    variantName = name.Replace(' ', '_') + "-" + sku;
-
-                }
-                variantInfo = new VariantInfo(doc.Source, variantName, sku);
-                variantInfos.Add(variantInfo);
-            }
+            var tableColumnCountXpath = config.GetXPath("VariantTableColumnCount");
+            var columnCount = table.SelectNodes(tableColumnCountXpath)?.Count ?? 0;
+            variantInfo = ParseVariantInfo(table, i, isAssociated: columnCount <= 5);
+            variantInfos.Add(variantInfo);
         }
 
         // 3. return variant info.
         return variantInfos;
     }
+    public VariantInfo ParseVariantInfo(HtmlNode table, int i, bool isAssociated = false)
+    {
+        var variantXpath = config.GetXPath("VariantRow");
+        var weightNode = table.SelectSingleNode(".//td[contains(@class,'lbs')]");
+        VariantInfo variantInfo = default;
+
+
+        if (table.SelectSingleNode(variantXpath) != null && table.Name == "table")
+        {
+            string sku = string.Empty;
+            var skuNode = table.SelectSingleNode(".//input[@name='sku']");
+            string variantName = string.Empty;
+            decimal weight = 0;
+            decimal price = 0;
+            decimal oldPrice = 0;
+
+            // 3. Get the SKU from the input field if it exists, otherwise from the table cell.
+            if (skuNode != null)
+            {
+                sku = skuNode.GetAttributeValue("value", null) ?? skuNode.InnerText;
+                variantName = variantName.Replace(' ', '_') + "-" + sku;
+
+
+            }
+            // 4. Get the weight from the table if it exists.
+            if (weightNode != null)
+            {
+                var weightText = weightNode.InnerText.Replace("&nbsp;", "")
+                                                     .Replace("(", "")
+                                                     .Replace(")", "")
+                                                     .Replace("lbs", "").Trim();
+
+                if (decimal.TryParse(weightText, out decimal w))
+                    weight = w;
+            }
+
+            // Price
+            var priceXpath = config.GetXPath("VariantPrice");
+            var priceNodes = table.SelectNodes(priceXpath);
+
+
+            foreach (var priceNode in priceNodes)
+            {
+                if (priceNode != null)
+                {
+                    var priceText = priceNode.InnerText.Replace("$", "").Trim();
+                    if (decimal.TryParse(priceText, out decimal p))
+                    {
+                        if (price == 0)
+                            price = p;
+                        else
+                        {
+                            oldPrice = price;
+                            price = p;
+                        }
+                    }
+                }
+            }
+
+            variantInfo = new VariantInfo(HtmlNode.HtmlNodeTypeNameText, variantName, sku, weight, price, oldPrice, isAssociated);
+        }
+        return variantInfo;
+    }
+
 
     public List<SpecificationAttributeOptionsInfo> ParseVariantSpecifications(HtmlDoc doc)
     {
