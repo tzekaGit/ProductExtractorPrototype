@@ -11,6 +11,7 @@
     "VariantRow": "self::table[contains(@class, 'description')]",
     "TableColumnCounter": "./tr[1]/td | ./tr[1]/th",
     "VariantSku": ".//td[starts-with(@class, 'model') or starts-with(@class, 'ocModel')]",
+    "TableSpecification": ".//td[starts-with(@class, 'model')]/following-sibling::td[1]",
     "VariantWeight": ".//td[starts-with(@class, 'lbs')]",
     "VariantPrice": ".//td[contains(@class, 'price')]",
     "AssociatedName": ".//td[@class='ocDetail']//b",

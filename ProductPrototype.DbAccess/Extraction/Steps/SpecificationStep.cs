@@ -12,9 +12,9 @@ namespace ProductPrototype.DbAccess.Extraction.Steps;
 public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig config)
 {
     /// <summary>The specification group shared by every product: find it by name, or create it.</summary>
-    public async Task<(SpecificationAttributeGroup Group, bool Changed)> RunAsync(CancellationToken ct)
+    public async Task<(SpecificationAttributeGroup Group, bool Changed)> RunAsync(string groupNameKey, CancellationToken ct)
     {
-        var name = config.GetString("SpecificationAttributeGroupName");
+        var name = config.GetString(groupNameKey);
 
         var group = await db.SpecificationAttributeGroups
             .Where(g => g.Name == name)
@@ -30,9 +30,9 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
     }
 
     /// <summary>The specification specAttr shared by every product: find it by name, or create it in the group.</summary>
-    public async Task<(SpecificationAttribute SpecificationAttribute, bool Changed)> RunSpecsAsync(SpecificationAttributeGroup group, CancellationToken ct)
+    public async Task<(SpecificationAttribute SpecificationAttribute, bool Changed)> RunSpecsAsync(SpecificationAttributeGroup group, string attributeNameKey, CancellationToken ct)
     {
-        var name = config.GetString("SpecificationAttributeName");
+        var name = config.GetString(attributeNameKey);
 
         var specification = await db.SpecificationAttributes
             .Where(a => a.Name == name)
@@ -102,6 +102,46 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
                 ShowOnProductPage = config.GetBool("ShowOnProductPage"),
                 AllowFiltering = config.GetBool("AllowFiltering"),
                 DisplayOrder = i + 1
+            });
+        }
+
+        return await db.SaveChangesAsync(ct) > 0;
+    }
+
+    /// <summary>
+    /// Links each variant to the option of its second column (Product_SpecificationAttribute_Mapping). The temporary page
+    /// keys (VariantInfo.Index) become the real product Ids here. Links that exist are skipped.
+    /// </summary>
+    public async Task<bool> RunVariantMappingsAsync(
+        IReadOnlyList<VariantInfo> infos, IReadOnlyDictionary<int, Product> byIndex,
+        IReadOnlyList<SpecificationAttributeOption> options, CancellationToken ct)
+    {
+        var pairs = infos
+            .Where(i => i.Specification != null && !i.IsAssociated)
+            .Select(i => (ProductId: byIndex[i.Index].Id, OptionId: options.First(o => Same(o.Name, i.Specification!)).Id))
+            .Distinct()
+            .ToList();
+        if (pairs.Count == 0) return false;
+
+        var productIds = pairs.Select(p => p.ProductId).Distinct().ToList();
+        var optionIds = pairs.Select(p => p.OptionId).Distinct().ToList();
+        var linked = await db.ProductSpecificationAttributeMappings
+            .Where(m => productIds.Contains(m.ProductId) && optionIds.Contains(m.SpecificationAttributeOptionId))
+            .Select(m => new { m.ProductId, m.SpecificationAttributeOptionId })
+            .ToListAsync(ct);
+
+        foreach (var (productId, optionId) in pairs)
+        {
+            if (linked.Any(l => l.ProductId == productId && l.SpecificationAttributeOptionId == optionId)) continue;
+
+            db.ProductSpecificationAttributeMappings.Add(new ProductSpecificationAttributeMapping
+            {
+                ProductId = productId,
+                SpecificationAttributeOptionId = optionId,
+                AttributeTypeId = config.GetNumber("AttributeTypeId"),
+                ShowOnProductPage = config.GetBool("ShowOnProductPage"),
+                AllowFiltering = config.GetBool("AllowFiltering"),
+                DisplayOrder = 1
             });
         }
 

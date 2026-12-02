@@ -96,7 +96,15 @@ public sealed class HtmlPageParser(ExtractionConfig config)
             Weight: ToNumber(table.SelectSingleNode(config.GetXPath("VariantWeight"))?.InnerText),
             Price: prices.Count > 0 ? prices[^1] : 0,
             OldPrice: prices.Count > 1 ? prices[0] : 0,
-            IsAssociated: false);
+            IsAssociated: false,
+            Specification: ReadSpecification(table));
+    }
+
+    // The second column: the cell right after the SKU cell. Empty means the row has no option.
+    private string? ReadSpecification(HtmlNode table)
+    {
+        var text = Clean(table.SelectSingleNode(config.GetXPath("TableSpecification"))?.InnerText);
+        return text.Length > 0 ? text : null;
     }
 
     private VariantInfo ParseAssociated(HtmlNode table, string source, int index, int groupIndex, int variantIndex, Regex pricePattern)

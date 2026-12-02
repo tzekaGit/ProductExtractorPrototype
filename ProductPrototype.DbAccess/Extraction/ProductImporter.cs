@@ -57,8 +57,8 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
 
 
         // 2. The specification group and attribute are shared by every product: find them, or create them.
-        var (specGroup, groupChanged) = await specificationStep.RunAsync(ct);
-        var (specAttribute, attributeChanged) = await specificationStep.RunSpecsAsync(specGroup, ct);
+        var (specGroup, groupChanged) = await specificationStep.RunAsync("SpecificationAttributeGroupName", ct);
+        var (specAttribute, attributeChanged) = await specificationStep.RunSpecsAsync(specGroup, "SpecificationAttributeName", ct);
 
         //3. The specification options are the variant group headers of this page, and the mappings link them to this product.
         var (options, optionsChanged) = await specificationStep.RunSpecsOptionAsync(specAttribute, groups.Select(g => g.Header).ToList(), ct);
@@ -78,7 +78,18 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         //// 4. Image files, only when CheckImages is on.
         // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
 
-        //// 6. Next: link each variant to the option of its group (GroupIndex), then the second-column specification.
+        // 6. The second column of each variant (e.g. "Wall Mount") is an option of the TableColumn1 attribute, mapped back to the variant.
+        var tableTexts = variantInfos.Where(v => v.Specification != null && !v.IsAssociated).Select(v => v.Specification!).ToList();
+        if (tableTexts.Count > 0)
+        {
+            var (tableGroup, tableGroupChanged) = await specificationStep.RunAsync("TableSpecificationAttributeGroupName", ct);
+            var (tableAttribute, tableAttributeChanged) = await specificationStep.RunSpecsAsync(tableGroup, "TableSpecificationAttributeName", ct);
+            var (tableOptions, tableOptionsChanged) = await specificationStep.RunSpecsOptionAsync(tableAttribute, tableTexts, ct);
+            var tableMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, tableOptions, ct);
+            changed |= tableGroupChanged | tableAttributeChanged | tableOptionsChanged | tableMappingsChanged;
+        }
+
+        //// 7. Next: link each variant to the option of its group header (GroupIndex).
 
         await tx.CommitAsync(ct);
         return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged, warnings);
