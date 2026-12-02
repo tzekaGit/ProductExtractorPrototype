@@ -85,11 +85,13 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
             var (tableGroup, tableGroupChanged) = await specificationStep.RunAsync("TableSpecificationAttributeGroupName", ct);
             var (tableAttribute, tableAttributeChanged) = await specificationStep.RunSpecsAsync(tableGroup, "TableSpecificationAttributeName", ct);
             var (tableOptions, tableOptionsChanged) = await specificationStep.RunSpecsOptionAsync(tableAttribute, tableTexts, ct);
-            var tableMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, tableOptions, ct);
+            var tableMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, tableOptions, v => v.Specification, ct);
             changed |= tableGroupChanged | tableAttributeChanged | tableOptionsChanged | tableMappingsChanged;
         }
 
-        //// 7. Next: link each variant to the option of its group header (GroupIndex).
+        // 7. Each variant is mapped to the option of its group header (ProductGrouping1), e.g. "Flat Park Bench | 6' Length".
+        var groupMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, options, v => v.Group, ct);
+        changed |= groupMappingsChanged;
 
         await tx.CommitAsync(ct);
         return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged, warnings);

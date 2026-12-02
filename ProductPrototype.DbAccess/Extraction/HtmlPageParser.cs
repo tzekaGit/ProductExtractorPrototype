@@ -49,6 +49,7 @@ public sealed class HtmlPageParser(ExtractionConfig config)
             ?? throw new InvalidDataException($"Pricing tables not found ({config.GetXPath("VariantTables")}).");
 
         var headerXPath = config.GetXPath("GroupHeaderTable");
+        var groupTextXPath = config.GetXPath("GroupHeaderText");
         var rowXPath = config.GetXPath("VariantRow");
         var cellsXPath = config.GetXPath("TableColumnCounter");
         var minVariantColumns = config.GetNumber("MinVariantColumns");
@@ -56,18 +57,23 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         var associatedPrice = new Regex(config.GetString("AssociatedPricePattern"));
 
         var variants = new List<VariantInfo>();
-        var groupIndex = -1;          // position of the current group header
+        string? group = null;         // text of the current group header
         int? lastVariantIndex = null; // the variant an associated table belongs to
 
         foreach (var table in tables)
         {
-            if (table.SelectSingleNode(headerXPath) != null) { groupIndex++; continue; }
+            if (table.SelectSingleNode(headerXPath) != null)
+            {
+                var header = Clean(table.SelectSingleNode(groupTextXPath)?.InnerText);
+                group = header.Length > 0 ? header : null;
+                continue;
+            }
             if (table.SelectSingleNode(rowXPath) == null) continue;   // quick-ship terms, bulk inquiry and similar tables
 
             var columns = table.SelectNodes(cellsXPath)?.Count ?? 0;
             if (columns >= minVariantColumns)
             {
-                var variant = ParseVariant(table, doc.Source, variants.Count, groupIndex, parentName);
+                var variant = ParseVariant(table, doc.Source, variants.Count, group, parentName);
                 variants.Add(variant);
                 lastVariantIndex = variant.Index;
             }
@@ -75,14 +81,14 @@ public sealed class HtmlPageParser(ExtractionConfig config)
             {
                 if (lastVariantIndex == null)
                     throw new InvalidDataException($"An associated product comes before any variant (row {variants.Count}).");
-                variants.Add(ParseAssociated(table, doc.Source, variants.Count, groupIndex, lastVariantIndex.Value, associatedPrice));
+                variants.Add(ParseAssociated(table, doc.Source, variants.Count, lastVariantIndex.Value, associatedPrice));
             }
         }
 
         return variants;
     }
 
-    private VariantInfo ParseVariant(HtmlNode table, string source, int index, int groupIndex, string parentName)
+    private VariantInfo ParseVariant(HtmlNode table, string source, int index, string? group, string parentName)
     {
         var sku = ReadSku(table, index);
 
@@ -90,7 +96,7 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         var prices = table.SelectNodes(config.GetXPath("VariantPrice"))?.Select(n => ToNumber(n.InnerText)).Where(p => p > 0).ToList()
                      ?? new List<decimal>();
 
-        return new VariantInfo(source, index, groupIndex, null,
+        return new VariantInfo(source, index, group, null,
             Name: $"{parentName.Replace(' ', '_')}-{sku}",          // made unique by appending the SKU
             Sku: sku,
             Weight: ToNumber(table.SelectSingleNode(config.GetXPath("VariantWeight"))?.InnerText),
@@ -107,14 +113,14 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         return text.Length > 0 ? text : null;
     }
 
-    private VariantInfo ParseAssociated(HtmlNode table, string source, int index, int groupIndex, int variantIndex, Regex pricePattern)
+    private VariantInfo ParseAssociated(HtmlNode table, string source, int index, int variantIndex, Regex pricePattern)
     {
         var sku = ReadSku(table, index);
         var name = Clean(table.SelectSingleNode(config.GetXPath("AssociatedName"))?.InnerText);   // shared by many pages, so no parent name in it
         var detail = Clean(table.SelectSingleNode(config.GetXPath("AssociatedDetail"))?.InnerText);
         var price = pricePattern.Match(detail) is { Success: true } m ? ToNumber(m.Groups[1].Value) : 0;
 
-        return new VariantInfo(source, index, groupIndex, variantIndex,
+        return new VariantInfo(source, index, null, variantIndex,
             Name: name.Length > 0 ? name : sku, Sku: sku, Weight: 0, Price: price, OldPrice: 0, IsAssociated: true);
     }
 

@@ -3,13 +3,13 @@ namespace ProductPrototype.DbAccess.Extraction;
 /// <summary>What the parser found on one page. Plain values only, no database types.</summary>
 public sealed record ParentInfo(string Source, string Name, string Sku, string? ShortDescription, string FullDescription);
 /// <summary>
-/// A variant (or an associated product) of the page. Index, GroupIndex and ParentIndex are temporary keys:
+/// A variant (or an associated product) of the page. Index and ParentIndex are temporary keys:
 /// the position on the page. After the save they are replaced by the real database Ids.
 /// </summary>
 public sealed record VariantInfo(
     string Source,
     int Index,             // position among all variant rows of the page
-    int GroupIndex,        // position of its group header
+    string? Group,         // text of its group header, e.g. "Flat Park Bench | 6' Length" (the ProductGrouping1 option); null for associated products
     int? ParentIndex,      // for an associated product: Index of the variant it follows
     string Name,
     string Sku,

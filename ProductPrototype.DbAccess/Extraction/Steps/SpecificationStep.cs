@@ -109,16 +109,17 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
     }
 
     /// <summary>
-    /// Links each variant to the option of its second column (Product_SpecificationAttribute_Mapping). The temporary page
-    /// keys (VariantInfo.Index) become the real product Ids here. Links that exist are skipped.
+    /// Links each variant to one option (Product_SpecificationAttribute_Mapping). optionName says which text of the variant
+    /// is its option: the group header (ProductGrouping1) or the second column (TableColumn1). The temporary page keys
+    /// (VariantInfo.Index) become the real product Ids here. Links that exist are skipped.
     /// </summary>
     public async Task<bool> RunVariantMappingsAsync(
         IReadOnlyList<VariantInfo> infos, IReadOnlyDictionary<int, Product> byIndex,
-        IReadOnlyList<SpecificationAttributeOption> options, CancellationToken ct)
+        IReadOnlyList<SpecificationAttributeOption> options, Func<VariantInfo, string?> optionName, CancellationToken ct)
     {
         var pairs = infos
-            .Where(i => i.Specification != null && !i.IsAssociated)
-            .Select(i => (ProductId: byIndex[i.Index].Id, OptionId: options.First(o => Same(o.Name, i.Specification!)).Id))
+            .Where(i => !i.IsAssociated && optionName(i) != null)
+            .Select(i => (ProductId: byIndex[i.Index].Id, OptionId: options.First(o => Same(o.Name, optionName(i)!)).Id))
             .Distinct()
             .ToList();
         if (pairs.Count == 0) return false;
