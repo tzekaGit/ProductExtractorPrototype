@@ -1,0 +1,181 @@
+From f67b60b838250f151cd3d58fb6990908daf65daf Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 23:11:25 +0000
+Subject: [PATCH] Map each variant to the option of its group header
+ (ProductGrouping1)
+
+- VariantInfo.Group carries the header text of its group, read in the same loop as the rows (replaces GroupIndex)
+- RunVariantMappingsAsync takes a selector, so one method maps both the group header and the second column
+- importer step 7: variants linked to the ProductGrouping1 options
+---
+ .../Config/extraction.json                    |  1 +
+ .../Extraction/HtmlPageParser.cs              | 22 ++++++++++++-------
+ .../Extraction/ParentInfo.cs                  |  4 ++--
+ .../Extraction/ProductImporter.cs             |  6 +++--
+ .../Extraction/Steps/SpecificationStep.cs     | 11 +++++-----
+ 5 files changed, 27 insertions(+), 17 deletions(-)
+
+diff --git a/ProductPrototype.DbAccess/Config/extraction.json b/ProductPrototype.DbAccess/Config/extraction.json
+index 47acfd5..882b2b2 100644
+--- a/ProductPrototype.DbAccess/Config/extraction.json
++++ b/ProductPrototype.DbAccess/Config/extraction.json
+@@ -11,6 +11,7 @@
+     "VariantRow": "self::table[contains(@class, 'description')]",
+     "TableColumnCounter": "./tr[1]/td | ./tr[1]/th",
+     "VariantSku": ".//td[starts-with(@class, 'model') or starts-with(@class, 'ocModel')]",
++    "GroupHeaderText": ".//td[@class='item']//h2",
+     "TableSpecification": ".//td[starts-with(@class, 'model')]/following-sibling::td[1]",
+     "VariantWeight": ".//td[starts-with(@class, 'lbs')]",
+     "VariantPrice": ".//td[contains(@class, 'price')]",
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index ed7b4db..0f012e4 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -49,6 +49,7 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+             ?? throw new InvalidDataException($"Pricing tables not found ({config.GetXPath("VariantTables")}).");
+ 
+         var headerXPath = config.GetXPath("GroupHeaderTable");
++        var groupTextXPath = config.GetXPath("GroupHeaderText");
+         var rowXPath = config.GetXPath("VariantRow");
+         var cellsXPath = config.GetXPath("TableColumnCounter");
+         var minVariantColumns = config.GetNumber("MinVariantColumns");
+@@ -56,18 +57,23 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         var associatedPrice = new Regex(config.GetString("AssociatedPricePattern"));
+ 
+         var variants = new List<VariantInfo>();
+-        var groupIndex = -1;          // position of the current group header
++        string? group = null;         // text of the current group header
+         int? lastVariantIndex = null; // the variant an associated table belongs to
+ 
+         foreach (var table in tables)
+         {
+-            if (table.SelectSingleNode(headerXPath) != null) { groupIndex++; continue; }
++            if (table.SelectSingleNode(headerXPath) != null)
++            {
++                var header = Clean(table.SelectSingleNode(groupTextXPath)?.InnerText);
++                group = header.Length > 0 ? header : null;
++                continue;
++            }
+             if (table.SelectSingleNode(rowXPath) == null) continue;   // quick-ship terms, bulk inquiry and similar tables
+ 
+             var columns = table.SelectNodes(cellsXPath)?.Count ?? 0;
+             if (columns >= minVariantColumns)
+             {
+-                var variant = ParseVariant(table, doc.Source, variants.Count, groupIndex, parentName);
++                var variant = ParseVariant(table, doc.Source, variants.Count, group, parentName);
+                 variants.Add(variant);
+                 lastVariantIndex = variant.Index;
+             }
+@@ -75,14 +81,14 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+             {
+                 if (lastVariantIndex == null)
+                     throw new InvalidDataException($"An associated product comes before any variant (row {variants.Count}).");
+-                variants.Add(ParseAssociated(table, doc.Source, variants.Count, groupIndex, lastVariantIndex.Value, associatedPrice));
++                variants.Add(ParseAssociated(table, doc.Source, variants.Count, lastVariantIndex.Value, associatedPrice));
+             }
+         }
+ 
+         return variants;
+     }
+ 
+-    private VariantInfo ParseVariant(HtmlNode table, string source, int index, int groupIndex, string parentName)
++    private VariantInfo ParseVariant(HtmlNode table, string source, int index, string? group, string parentName)
+     {
+         var sku = ReadSku(table, index);
+ 
+@@ -90,7 +96,7 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         var prices = table.SelectNodes(config.GetXPath("VariantPrice"))?.Select(n => ToNumber(n.InnerText)).Where(p => p > 0).ToList()
+                      ?? new List<decimal>();
+ 
+-        return new VariantInfo(source, index, groupIndex, null,
++        return new VariantInfo(source, index, group, null,
+             Name: $"{parentName.Replace(' ', '_')}-{sku}",          // made unique by appending the SKU
+             Sku: sku,
+             Weight: ToNumber(table.SelectSingleNode(config.GetXPath("VariantWeight"))?.InnerText),
+@@ -107,14 +113,14 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         return text.Length > 0 ? text : null;
+     }
+ 
+-    private VariantInfo ParseAssociated(HtmlNode table, string source, int index, int groupIndex, int variantIndex, Regex pricePattern)
++    private VariantInfo ParseAssociated(HtmlNode table, string source, int index, int variantIndex, Regex pricePattern)
+     {
+         var sku = ReadSku(table, index);
+         var name = Clean(table.SelectSingleNode(config.GetXPath("AssociatedName"))?.InnerText);   // shared by many pages, so no parent name in it
+         var detail = Clean(table.SelectSingleNode(config.GetXPath("AssociatedDetail"))?.InnerText);
+         var price = pricePattern.Match(detail) is { Success: true } m ? ToNumber(m.Groups[1].Value) : 0;
+ 
+-        return new VariantInfo(source, index, groupIndex, variantIndex,
++        return new VariantInfo(source, index, null, variantIndex,
+             Name: name.Length > 0 ? name : sku, Sku: sku, Weight: 0, Price: price, OldPrice: 0, IsAssociated: true);
+     }
+ 
+diff --git a/ProductPrototype.DbAccess/Extraction/ParentInfo.cs b/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+index 645f244..df7f7ff 100644
+--- a/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
++++ b/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+@@ -3,13 +3,13 @@ namespace ProductPrototype.DbAccess.Extraction;
+ /// <summary>What the parser found on one page. Plain values only, no database types.</summary>
+ public sealed record ParentInfo(string Source, string Name, string Sku, string? ShortDescription, string FullDescription);
+ /// <summary>
+-/// A variant (or an associated product) of the page. Index, GroupIndex and ParentIndex are temporary keys:
++/// A variant (or an associated product) of the page. Index and ParentIndex are temporary keys:
+ /// the position on the page. After the save they are replaced by the real database Ids.
+ /// </summary>
+ public sealed record VariantInfo(
+     string Source,
+     int Index,             // position among all variant rows of the page
+-    int GroupIndex,        // position of its group header
++    string? Group,         // text of its group header, e.g. "Flat Park Bench | 6' Length" (the ProductGrouping1 option); null for associated products
+     int? ParentIndex,      // for an associated product: Index of the variant it follows
+     string Name,
+     string Sku,
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+index 69a9fb5..ca82b8d 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+@@ -85,11 +85,13 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+             var (tableGroup, tableGroupChanged) = await specificationStep.RunAsync("TableSpecificationAttributeGroupName", ct);
+             var (tableAttribute, tableAttributeChanged) = await specificationStep.RunSpecsAsync(tableGroup, "TableSpecificationAttributeName", ct);
+             var (tableOptions, tableOptionsChanged) = await specificationStep.RunSpecsOptionAsync(tableAttribute, tableTexts, ct);
+-            var tableMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, tableOptions, ct);
++            var tableMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, tableOptions, v => v.Specification, ct);
+             changed |= tableGroupChanged | tableAttributeChanged | tableOptionsChanged | tableMappingsChanged;
+         }
+ 
+-        //// 7. Next: link each variant to the option of its group header (GroupIndex).
++        // 7. Each variant is mapped to the option of its group header (ProductGrouping1), e.g. "Flat Park Bench | 6' Length".
++        var groupMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, options, v => v.Group, ct);
++        changed |= groupMappingsChanged;
+ 
+         await tx.CommitAsync(ct);
+         return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged, warnings);
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
+index 234c0ce..a0512f5 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/SpecificationStep.cs
+@@ -109,16 +109,17 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
+     }
+ 
+     /// <summary>
+-    /// Links each variant to the option of its second column (Product_SpecificationAttribute_Mapping). The temporary page
+-    /// keys (VariantInfo.Index) become the real product Ids here. Links that exist are skipped.
++    /// Links each variant to one option (Product_SpecificationAttribute_Mapping). optionName says which text of the variant
++    /// is its option: the group header (ProductGrouping1) or the second column (TableColumn1). The temporary page keys
++    /// (VariantInfo.Index) become the real product Ids here. Links that exist are skipped.
+     /// </summary>
+     public async Task<bool> RunVariantMappingsAsync(
+         IReadOnlyList<VariantInfo> infos, IReadOnlyDictionary<int, Product> byIndex,
+-        IReadOnlyList<SpecificationAttributeOption> options, CancellationToken ct)
++        IReadOnlyList<SpecificationAttributeOption> options, Func<VariantInfo, string?> optionName, CancellationToken ct)
+     {
+         var pairs = infos
+-            .Where(i => i.Specification != null && !i.IsAssociated)
+-            .Select(i => (ProductId: byIndex[i.Index].Id, OptionId: options.First(o => Same(o.Name, i.Specification!)).Id))
++            .Where(i => !i.IsAssociated && optionName(i) != null)
++            .Select(i => (ProductId: byIndex[i.Index].Id, OptionId: options.First(o => Same(o.Name, optionName(i)!)).Id))
+             .Distinct()
+             .ToList();
+         if (pairs.Count == 0) return false;
+-- 
+2.43.0
+
