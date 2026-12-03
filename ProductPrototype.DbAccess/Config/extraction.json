@@ -13,6 +13,7 @@
     "VariantSku": ".//td[starts-with(@class, 'model') or starts-with(@class, 'ocModel')]",
     "GroupHeaderText": ".//td[@class='item']//h2",
     "TableSpecification": ".//td[starts-with(@class, 'model')]/following-sibling::td[1]",
+    "TableAttributes": ".//td[starts-with(@class, 'detail')]/following-sibling::select",
     "VariantWeight": ".//td[starts-with(@class, 'lbs')]",
     "VariantPrice": ".//td[contains(@class, 'price')]",
     "AssociatedName": ".//td[@class='ocDetail']//b",

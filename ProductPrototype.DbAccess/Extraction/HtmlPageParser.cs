@@ -1,6 +1,7 @@
+using HtmlAgilityPack;
+using ProductPrototype.DbAccess.Data.Models;
 using System.Globalization;
 using System.Text.RegularExpressions;
-using HtmlAgilityPack;
 
 namespace ProductPrototype.DbAccess.Extraction;
 
@@ -112,6 +113,81 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         var text = Clean(table.SelectSingleNode(config.GetXPath("TableSpecification"))?.InnerText);
         return text.Length > 0 ? text : null;
     }
+
+
+    // The third/fourth column: the cell right after the specifications cell. Empty means the row has no option.
+    /// <summary>
+    /// ReadAttributes(HtmlNode table)
+    /// </summary>
+    /// <param name="table"></param>
+    /// <returns></returns>
+    private List<ProductAttribute>? ReadAttributes(HtmlNode table)
+    {
+        ProductAttribute productAttribute = default;
+        List<ProductAttribute> productAttributes = default;
+        List<ProductProductAttributeMapping> productProductAttributeMappings = default;
+
+        //select product attributes nodes from the table
+        var selects = table.SelectNodes(config.GetXPath("TableAttributes"));
+
+        if (selects != null)
+        {
+            //create new product attribute mappings for each select node
+            productProductAttributeMappings = new List<ProductProductAttributeMapping>();
+            for (var i = 0; i < selects.Count; i++)
+            {
+                var select = selects[i];
+                productAttribute = new ProductAttribute();
+
+                // Skip the first option if it is a placeholder (e.g., "Choose an option")
+                var firstOption = select.SelectSingleNode("option[@selected]");
+                if (firstOption == null) continue;
+
+                string firstOptionValue = firstOption.GetAttributeValue("value", "").Trim();
+
+                // Extract attribute name from the first option
+                productAttribute.Name = firstOptionValue.IndexOf("Color", StringComparison.OrdinalIgnoreCase) >= 0 ? firstOptionValue.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim() : "Color";
+
+                var productProductAttributeMapping = new ProductProductAttributeMapping { AttributeControlTypeId = 1, DisplayOrder = i };
+
+                productProductAttributeMapping.ProductAttributeValues = ProcessAttributeOptions(productAttribute.Name, select);
+                //Create attribute  mapping for each attribute
+                productAttribute.ProductProductAttributeMappings.Add(productProductAttributeMapping);
+
+                //Add attribute to the list of product attributes
+                productAttributes.Add(productAttribute);
+            }
+        }
+
+        if (selects == null || selects.Count == 1)
+        {
+            // CreateAttributeFromText(row, product);
+        }
+
+        return productAttributes;
+    }
+
+    private List<ProductAttributeValue> ProcessAttributeOptions(string attributeName, HtmlNode select)
+    {
+        List<ProductAttributeValue> productAttributeValues = new();
+        // Extract valid <option> nodes (excluding disabled and the first "Choose" option)
+        var optionNodes = select.SelectNodes("option[not(@selected) and not(@disabled)]");
+        int displayOrder = 0;
+
+        if (optionNodes != null && optionNodes.Count > 0)
+        {
+            for (var i = 0; i < optionNodes.Count; i++)
+            {
+                var opt = optionNodes[i];
+                // Extract value attribute
+                string valueAttr = opt.GetAttributeValue("value", "").Trim();
+                string displayText = HtmlEntity.DeEntitize(opt.InnerText.Trim());
+                productAttributeValues.Add(new ProductAttributeValue { Name = displayText, DisplayOrder = i });
+            }
+        }
+        return productAttributeValues;
+    }
+
 
     private VariantInfo ParseAssociated(HtmlNode table, string source, int index, int variantIndex, Regex pricePattern)
     {
