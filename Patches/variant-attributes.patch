@@ -1,0 +1,546 @@
+From 37ccc96f5fc1a59250dd01a40400b379130b21fb Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 04:35:09 +0000
+Subject: [PATCH] Variant attributes: per-row parsing into AttributeInfo, batch
+ AttributeStep, trimmed entities
+
+- the attribute entities had navigation properties; ProductProductAttributeMapping.Product pointed to an inverse property Product does not have,
+  which makes EF reject the model on first use. Trimmed to columns only like the other entities
+- ReadAttributes now runs per variant row (inside ParseVariants) and returns plain AttributeInfo (name + options): colour dropdowns and text cells
+- AttributeStep: attributes found/created by name in one query, one mapping per variant and attribute, values and predefined values per attribute
+- importer step 8 awaits the steps (the previous call was not awaited)
+- config: TableAttributes fixed (selects live inside the cells, they are not siblings of them) and the attribute keys added
+- PredefinedProductAttributeValues DbSet
+---
+ .../Config/extraction.json                    |  13 +-
+ .../Models/PredefinedProductAttributeValue.cs |   9 +-
+ .../Data/Models/ProductAttribute.cs           |   8 +-
+ .../Data/Models/ProductAttributeValue.cs      |  13 +-
+ .../Models/ProductProductAttributeMapping.cs  |  16 +--
+ .../Data/ProductDbContext.cs                  |   1 +
+ .../Extraction/AttributeInfo.cs               |   4 +
+ .../Extraction/HtmlPageParser.cs              | 107 +++++---------
+ .../Extraction/ParentInfo.cs                  |   3 +-
+ .../Extraction/ProductImporter.cs             |  11 +-
+ .../Extraction/Steps/AttributeStep.cs         | 135 ++++++++++++++++--
+ 11 files changed, 186 insertions(+), 134 deletions(-)
+ create mode 100644 ProductPrototype.DbAccess/Extraction/AttributeInfo.cs
+
+diff --git a/ProductPrototype.DbAccess/Config/extraction.json b/ProductPrototype.DbAccess/Config/extraction.json
+index 96ac0d9..e6d4dbc 100644
+--- a/ProductPrototype.DbAccess/Config/extraction.json
++++ b/ProductPrototype.DbAccess/Config/extraction.json
+@@ -13,7 +13,10 @@
+     "VariantSku": ".//td[starts-with(@class, 'model') or starts-with(@class, 'ocModel')]",
+     "GroupHeaderText": ".//td[@class='item']//h2",
+     "TableSpecification": ".//td[starts-with(@class, 'model')]/following-sibling::td[1]",
+-    "TableAttributes": ".//td[starts-with(@class, 'detail')]/following-sibling::select",
++    "TableAttributes": ".//select[not(contains(@name,'QTY'))]",
++    "AttributePlaceholder": "option[@selected]",
++    "AttributeOptions": "option[not(@selected) and not(@disabled)]",
++    "TextAttributeCells": ".//td[starts-with(@class, 'model')]/following-sibling::td[position() > 1][starts-with(@class, 'detail')][not(.//select)]",
+     "VariantWeight": ".//td[starts-with(@class, 'lbs')]",
+     "VariantPrice": ".//td[contains(@class, 'price')]",
+     "AssociatedName": ".//td[@class='ocDetail']//b",
+@@ -25,6 +28,7 @@
+     "OrderMinimumQuantity": 1,
+     "OrderMaximumQuantity": 10,
+     "AttributeTypeId": 0,
++    "ProductAttributeControlTypeId": 1, // 1 = drop-down list
+     "ProductTypeId": 5,
+     "MinVariantColumns": 5, // a table row with this many cells or more is a variant
+     "MaxAssociatedColumns": 4 // a table row with this many cells or fewer is an associated product
+@@ -34,7 +38,12 @@
+     "SpecificationAttributeName": "ProductGrouping1",
+     "TableSpecificationAttributeGroupName": "TableColumn1",
+     "TableSpecificationAttributeName": "TableColumn1",
+-    "AssociatedPricePattern": "\\$(\\d+(?:\\.\\d+)?)" // "$45/each" -> 45
++    "AssociatedPricePattern": "\\$(\\d+(?:\\.\\d+)?)", // "$45/each" -> 45
++    "AttributeColorWord": "Color", // only the dropdowns whose label has this word are attributes
++    "TextAttributeName": "Color", // attribute name of a text cell such as "Black (River Finish)"
++    "FrameAttributeName": "Frame Color", // attribute name of a text cell that matches FrameTextPattern
++    "FrameTextPattern": "(?i)\\s+frame$", // "Black Frame"
++    "QuantityRangePattern": "^\\(\\s*\\d+\\s*(?:to\\s*\\d+|\\+)\\s*Units?\\s*\\)$" // "(1 to 2 Units)" is the quantity tier, not an attribute
+   },
+   "Boolean": {
+     "AllowFiltering": false,
+diff --git a/ProductPrototype.DbAccess/Data/Models/PredefinedProductAttributeValue.cs b/ProductPrototype.DbAccess/Data/Models/PredefinedProductAttributeValue.cs
+index 0075877..77925bf 100644
+--- a/ProductPrototype.DbAccess/Data/Models/PredefinedProductAttributeValue.cs
++++ b/ProductPrototype.DbAccess/Data/Models/PredefinedProductAttributeValue.cs
+@@ -1,11 +1,12 @@
+-﻿using Microsoft.EntityFrameworkCore;
++using System;
++using System.Collections.Generic;
+ using System.ComponentModel.DataAnnotations;
+ using System.ComponentModel.DataAnnotations.Schema;
++using Microsoft.EntityFrameworkCore;
+ 
+ namespace ProductPrototype.DbAccess.Data.Models;
+ 
+ [Table("PredefinedProductAttributeValue")]
+-[Index("ProductAttributeId", Name = "IX_PredefinedProductAttributeValue_ProductAttributeId")]
+ public partial class PredefinedProductAttributeValue
+ {
+     [Key]
+@@ -30,8 +31,4 @@ public partial class PredefinedProductAttributeValue
+     public bool IsPreSelected { get; set; }
+ 
+     public int DisplayOrder { get; set; }
+-
+-    [ForeignKey("ProductAttributeId")]
+-    [InverseProperty("PredefinedProductAttributeValues")]
+-    public virtual ProductAttribute ProductAttribute { get; set; } = null!;
+ }
+diff --git a/ProductPrototype.DbAccess/Data/Models/ProductAttribute.cs b/ProductPrototype.DbAccess/Data/Models/ProductAttribute.cs
+index fb51a8e..6c11805 100644
+--- a/ProductPrototype.DbAccess/Data/Models/ProductAttribute.cs
++++ b/ProductPrototype.DbAccess/Data/Models/ProductAttribute.cs
+@@ -1,4 +1,4 @@
+-﻿using System.ComponentModel.DataAnnotations;
++using System.ComponentModel.DataAnnotations;
+ using System.ComponentModel.DataAnnotations.Schema;
+ 
+ namespace ProductPrototype.DbAccess.Data.Models;
+@@ -12,10 +12,4 @@ public partial class ProductAttribute
+     public string Name { get; set; } = null!;
+ 
+     public string? Description { get; set; }
+-
+-    [InverseProperty("ProductAttribute")]
+-    public virtual ICollection<PredefinedProductAttributeValue> PredefinedProductAttributeValues { get; set; } = new List<PredefinedProductAttributeValue>();
+-
+-    [InverseProperty("ProductAttribute")]
+-    public virtual ICollection<ProductProductAttributeMapping> ProductProductAttributeMappings { get; set; } = new List<ProductProductAttributeMapping>();
+ }
+diff --git a/ProductPrototype.DbAccess/Data/Models/ProductAttributeValue.cs b/ProductPrototype.DbAccess/Data/Models/ProductAttributeValue.cs
+index bd3b613..e51055a 100644
+--- a/ProductPrototype.DbAccess/Data/Models/ProductAttributeValue.cs
++++ b/ProductPrototype.DbAccess/Data/Models/ProductAttributeValue.cs
+@@ -1,12 +1,12 @@
+-﻿using Microsoft.EntityFrameworkCore;
++using System;
++using System.Collections.Generic;
+ using System.ComponentModel.DataAnnotations;
+ using System.ComponentModel.DataAnnotations.Schema;
++using Microsoft.EntityFrameworkCore;
+ 
+ namespace ProductPrototype.DbAccess.Data.Models;
+ 
+ [Table("ProductAttributeValue")]
+-[Index("ProductAttributeMappingId", Name = "IX_ProductAttributeValue_ProductAttributeMappingId")]
+-[Index("ProductAttributeMappingId", "DisplayOrder", Name = "IX_ProductAttributeValue_ProductAttributeMappingId_DisplayOrder")]
+ public partial class ProductAttributeValue
+ {
+     [Key]
+@@ -46,11 +46,4 @@ public partial class ProductAttributeValue
+     public int DisplayOrder { get; set; }
+ 
+     public int? PictureId { get; set; }
+-
+-    [ForeignKey("ProductAttributeMappingId")]
+-    [InverseProperty("ProductAttributeValues")]
+-    public virtual ProductProductAttributeMapping ProductAttributeMapping { get; set; } = null!;
+-
+-    [InverseProperty("ProductAttributeValue")]
+-    public virtual ICollection<ProductAttributeValuePicture> ProductAttributeValuePictures { get; set; } = new List<ProductAttributeValuePicture>();
+ }
+diff --git a/ProductPrototype.DbAccess/Data/Models/ProductProductAttributeMapping.cs b/ProductPrototype.DbAccess/Data/Models/ProductProductAttributeMapping.cs
+index 1b0b534..6e0c6d5 100644
+--- a/ProductPrototype.DbAccess/Data/Models/ProductProductAttributeMapping.cs
++++ b/ProductPrototype.DbAccess/Data/Models/ProductProductAttributeMapping.cs
+@@ -1,13 +1,10 @@
+-﻿using Microsoft.EntityFrameworkCore;
++using Microsoft.EntityFrameworkCore;
+ using System.ComponentModel.DataAnnotations;
+ using System.ComponentModel.DataAnnotations.Schema;
+ 
+ namespace ProductPrototype.DbAccess.Data.Models;
+ 
+ [Table("Product_ProductAttribute_Mapping")]
+-[Index("ProductAttributeId", Name = "IX_Product_ProductAttribute_Mapping_ProductAttributeId")]
+-[Index("ProductId", Name = "IX_Product_ProductAttribute_Mapping_ProductId")]
+-[Index("ProductId", "DisplayOrder", Name = "IX_Product_ProductAttribute_Mapping_ProductId_DisplayOrder")]
+ public partial class ProductProductAttributeMapping
+ {
+     [Key]
+@@ -36,15 +33,4 @@ public partial class ProductProductAttributeMapping
+     public string? DefaultValue { get; set; }
+ 
+     public string? ConditionAttributeXml { get; set; }
+-
+-    [ForeignKey("ProductId")]
+-    [InverseProperty("ProductProductAttributeMappings")]
+-    public virtual Product Product { get; set; } = null!;
+-
+-    [ForeignKey("ProductAttributeId")]
+-    [InverseProperty("ProductProductAttributeMappings")]
+-    public virtual ProductAttribute ProductAttribute { get; set; } = null!;
+-
+-    [InverseProperty("ProductAttributeMapping")]
+-    public virtual ICollection<ProductAttributeValue> ProductAttributeValues { get; set; } = new List<ProductAttributeValue>();
+ }
+diff --git a/ProductPrototype.DbAccess/Data/ProductDbContext.cs b/ProductPrototype.DbAccess/Data/ProductDbContext.cs
+index 6d13d2e..611364a 100644
+--- a/ProductPrototype.DbAccess/Data/ProductDbContext.cs
++++ b/ProductPrototype.DbAccess/Data/ProductDbContext.cs
+@@ -16,5 +16,6 @@ public sealed class ProductDbContext(DbContextOptions<ProductDbContext> options)
+     public DbSet<ProductAttribute> ProductAttributes => Set<ProductAttribute>();
+     public DbSet<ProductProductAttributeMapping> ProductProductAttributeMappings => Set<ProductProductAttributeMapping>();
+     public DbSet<ProductAttributeValue> ProductAttributeValues => Set<ProductAttributeValue>();
++    public DbSet<PredefinedProductAttributeValue> PredefinedProductAttributeValues => Set<PredefinedProductAttributeValue>();
+ 
+ }
+diff --git a/ProductPrototype.DbAccess/Extraction/AttributeInfo.cs b/ProductPrototype.DbAccess/Extraction/AttributeInfo.cs
+new file mode 100644
+index 0000000..e08b23c
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Extraction/AttributeInfo.cs
+@@ -0,0 +1,4 @@
++namespace ProductPrototype.DbAccess.Extraction;
++
++/// <summary>A product attribute of a variant row, e.g. "Seat Color" with its options. A text cell ("Black Frame") has one option.</summary>
++public sealed record AttributeInfo(string Name, IReadOnlyList<string> Options);
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index d672d30..8724b66 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -1,5 +1,4 @@
+ using HtmlAgilityPack;
+-using ProductPrototype.DbAccess.Data.Models;
+ using System.Globalization;
+ using System.Text.RegularExpressions;
+ 
+@@ -104,91 +103,53 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+             Price: prices.Count > 0 ? prices[^1] : 0,
+             OldPrice: prices.Count > 1 ? prices[0] : 0,
+             IsAssociated: false,
+-            Specification: ReadSpecification(table));
++            Specification: ReadSpecification(table),
++            Attributes: ReadAttributes(table));
+     }
+ 
+-    // The second column: the cell right after the SKU cell. Empty means the row has no option.
+-    private string? ReadSpecification(HtmlNode table)
+-    {
+-        var text = Clean(table.SelectSingleNode(config.GetXPath("TableSpecification"))?.InnerText);
+-        return text.Length > 0 ? text : null;
+-    }
+-
+-
+-    // The third/fourth column: the cell right after the specifications cell. Empty means the row has no option.
+-    /// <summary>
+-    /// ReadAttributes(HtmlNode table)
+-    /// </summary>
+-    /// <param name="table"></param>
+-    /// <returns></returns>
+-    public List<ProductAttribute>? ReadAttributes(HtmlDoc doc)
++    // The attributes of a variant row: colour dropdowns (the selected placeholder, e.g. "Choose Seat Color", names the attribute
++    // and the other options are its values) and text cells such as "Black Frame" (one value: the text itself).
++    private List<AttributeInfo> ReadAttributes(HtmlNode table)
+     {
+-        var selects = doc.Nodes("TableAttributes")
+-                         ?? throw new InvalidDataException($"Attribute not found ({config.GetXPath("TableAttributes")}).");
+-
+-        ProductAttribute productAttribute = default;
+-        List<ProductAttribute> productAttributes = default;
+-        List<ProductProductAttributeMapping> productProductAttributeMappings = default;
++        var attributes = new List<AttributeInfo>();
++        var colorWord = config.GetString("AttributeColorWord");
+ 
+-        //select product attributes nodes from the table
+-
+-
+-        if (selects != null)
++        foreach (var select in table.SelectNodes(config.GetXPath("TableAttributes"))?.ToList() ?? new List<HtmlNode>())
+         {
+-            //create new product attribute mappings for each select node
+-            productProductAttributeMappings = new List<ProductProductAttributeMapping>();
+-            for (var i = 0; i < selects.Count; i++)
+-            {
+-                var select = selects[i];
+-                productAttribute = new ProductAttribute();
+-
+-                // Skip the first option if it is a placeholder (e.g., "Choose an option")
+-                var firstOption = select.SelectSingleNode("option[@selected]");
+-                if (firstOption == null) continue;
+-
+-                string firstOptionValue = firstOption.GetAttributeValue("value", "").Trim();
+-
+-                // Extract attribute name from the first option
+-                productAttribute.Name = firstOptionValue.IndexOf("Color", StringComparison.OrdinalIgnoreCase) >= 0 ? firstOptionValue.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim() : "Color";
+-
+-                var productProductAttributeMapping = new ProductProductAttributeMapping { AttributeControlTypeId = 1, DisplayOrder = i };
+-
+-                productProductAttributeMapping.ProductAttributeValues = ProcessAttributeOptions(productAttribute.Name, select);
+-                //Create attribute  mapping for each attribute
+-                productAttribute.ProductProductAttributeMappings.Add(productProductAttributeMapping);
+-
+-                //Add attribute to the list of product attributes
+-                productAttributes.Add(productAttribute);
+-            }
++            var label = select.SelectSingleNode(config.GetXPath("AttributePlaceholder"))?.GetAttributeValue("value", "").Trim() ?? "";
++            if (!label.Contains(colorWord, StringComparison.OrdinalIgnoreCase)) continue;   // only colour dropdowns, as before
++
++            var name = label.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim();
++            var options = select.SelectNodes(config.GetXPath("AttributeOptions"))?
++                              .Where(o => o.GetAttributeValue("value", "").Trim().Length > 0)
++                              .Select(o => Clean(o.InnerText))
++                              .Where(text => text.Length > 0)
++                              .Distinct(StringComparer.OrdinalIgnoreCase)
++                              .ToList() ?? new List<string>();
++
++            if (name.Length > 0 && options.Count > 0) attributes.Add(new AttributeInfo(name, options));
+         }
+ 
+-        if (selects == null || selects.Count == 1)
++        foreach (var cell in table.SelectNodes(config.GetXPath("TextAttributeCells"))?.ToList() ?? new List<HtmlNode>())
+         {
+-            // CreateAttributeFromText(row, product);
++            var text = Clean(cell.InnerText);
++            if (text.Length == 0 || Regex.IsMatch(text, config.GetString("QuantityRangePattern"))) continue;   // the quantity tier
++
++            var name = Regex.IsMatch(text, config.GetString("FrameTextPattern")) ? config.GetString("FrameAttributeName") : config.GetString("TextAttributeName");
++            attributes.Add(new AttributeInfo(name, new[] { text }));
+         }
+ 
+-        return productAttributes;
++        // The same name twice in one row: keep one attribute with all its values.
++        return attributes.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
++            .Select(g => new AttributeInfo(g.First().Name, g.SelectMany(a => a.Options).Distinct(StringComparer.OrdinalIgnoreCase).ToList()))
++            .ToList();
+     }
+ 
+-    private List<ProductAttributeValue> ProcessAttributeOptions(string attributeName, HtmlNode select)
++    // The second column: the cell right after the SKU cell. Empty means the row has no option.
++    private string? ReadSpecification(HtmlNode table)
+     {
+-        List<ProductAttributeValue> productAttributeValues = new();
+-        // Extract valid <option> nodes (excluding disabled and the first "Choose" option)
+-        var optionNodes = select.SelectNodes("option[not(@selected) and not(@disabled)]");
+-        int displayOrder = 0;
+-
+-        if (optionNodes != null && optionNodes.Count > 0)
+-        {
+-            for (var i = 0; i < optionNodes.Count; i++)
+-            {
+-                var opt = optionNodes[i];
+-                // Extract value attribute
+-                string valueAttr = opt.GetAttributeValue("value", "").Trim();
+-                string displayText = HtmlEntity.DeEntitize(opt.InnerText.Trim());
+-                productAttributeValues.Add(new ProductAttributeValue { Name = displayText, DisplayOrder = i });
+-            }
+-        }
+-        return productAttributeValues;
++        var text = Clean(table.SelectSingleNode(config.GetXPath("TableSpecification"))?.InnerText);
++        return text.Length > 0 ? text : null;
+     }
+ 
+ 
+diff --git a/ProductPrototype.DbAccess/Extraction/ParentInfo.cs b/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+index df7f7ff..f723d7b 100644
+--- a/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
++++ b/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+@@ -17,4 +17,5 @@ public sealed record VariantInfo(
+     decimal Price,
+     decimal OldPrice,
+     bool IsAssociated,
+-    string? Specification = null);  // second column of the row (e.g. "Wall Mount"); the option of the TableColumn1 attribute
++    string? Specification = null,
++    IReadOnlyList<AttributeInfo>? Attributes = null);  // second column of the row (e.g. "Wall Mount"); the option of the TableColumn1 attribute
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+index fb661b5..c143eec 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+@@ -45,8 +45,6 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+         // 3. The variants and associated products from the pricing tables. Index is a temporary key; it becomes a real Id after the save.
+         var variantInfos = parser.ParseVariants(doc, parent.Name);
+ 
+-        var variantAtrributes = parser.ReadAttributes(doc);
+-
+         //================================================
+         // Begin transaction: if any step fails, the database is rolled back and the next file can be imported.
+         // ================================================
+@@ -74,9 +72,6 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+         var relatedChanged = await productStep.RunRelatedProductsAsync(variantInfos, variants, ct);
+         changed |= variantsChanged | relatedChanged;
+ 
+-        // 6. The variant attributes are shared by every product: find them, or create them.    
+-        attributeStep.RunAsync(variantAtrributes, ct);   // shared by every product: find it, or create it    
+-
+         // // 3. Pictures belong to the parent.
+         // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
+ 
+@@ -98,6 +93,12 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+         var groupMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, options, v => v.Group, ct);
+         changed |= groupMappingsChanged;
+ 
++        // 8. The colour attributes of each variant: shared attributes, one mapping per variant and attribute, and the values (the options).
++        var (attributes, attributesChanged) = await attributeStep.RunAttributesAsync(variantInfos, ct);
++        var (attributeMappings, attributeMappingsChanged) = await attributeStep.RunMappingsAsync(variantInfos, variants, attributes, ct);
++        var attributeValuesChanged = await attributeStep.RunValuesAsync(variantInfos, variants, attributes, attributeMappings, ct);
++        changed |= attributesChanged | attributeMappingsChanged | attributeValuesChanged;
++
+         await tx.CommitAsync(ct);
+         return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged, warnings);
+     }
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/AttributeStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/AttributeStep.cs
+index b1e5e0b..d5a35de 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/AttributeStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/AttributeStep.cs
+@@ -1,32 +1,137 @@
+-﻿using Microsoft.EntityFrameworkCore;
++using Microsoft.EntityFrameworkCore;
+ using ProductPrototype.DbAccess.Data;
+ using ProductPrototype.DbAccess.Data.Models;
+ 
+ namespace ProductPrototype.DbAccess.Extraction.Steps;
+ 
+ /// <summary>
+-/// Everything about specifications, one table per method, in the order their Ids are needed:
+-/// group -> specAttr -> options -> product mappings. The first three are shared definitions (find or create);
+-/// the mappings belong to one product.
++/// The colour attributes of the variants, one table per method, in the order their Ids are needed:
++/// attributes (shared) -> product attribute mappings (one per variant and attribute) -> values and predefined values.
+ /// </summary>
+ public sealed class AttributeStep(ProductDbContext db, ExtractionConfig config)
+ {
+-    /// <summary>The specification group shared by every product: find it by name, or create it.</summary>
+-    public async Task<(List<ProductAttribute> variantAtrributes, bool Changed)> RunAsync(List<ProductAttribute> variantAtrributes, CancellationToken ct)
++    /// <summary>The attributes of the page, shared by every product: found by name (one query), the missing ones created.</summary>
++    public async Task<(Dictionary<string, ProductAttribute> ByName, bool Changed)> RunAttributesAsync(
++        IReadOnlyList<VariantInfo> infos, CancellationToken ct)
+     {
+-        foreach (var attr in variantAtrributes)
+-        {
+-            var attribute = await db.ProductAttributes
+-                 .Where(g => g.Name == attr.Name)
+-                 .OrderBy(g => g.Id)
+-                 .FirstOrDefaultAsync(ct);
++        var byName = new Dictionary<string, ProductAttribute>(StringComparer.OrdinalIgnoreCase);
++        var names = infos.SelectMany(i => i.Attributes ?? Array.Empty<AttributeInfo>())
++            .Select(a => a.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
++        if (names.Count == 0) return (byName, false);
+ 
+-            if (attribute != null) continue;
++        var existing = await db.ProductAttributes.Where(a => names.Contains(a.Name)).OrderBy(a => a.Id).ToListAsync(ct);
++        foreach (var attribute in existing) byName.TryAdd(attribute.Name, attribute);   // the first one wins if the database holds duplicates
+ 
++        var changed = false;
++        foreach (var name in names.Where(n => !byName.ContainsKey(n)))
++        {
++            var attribute = new ProductAttribute { Name = name, Description = name };
+             db.ProductAttributes.Add(attribute);
+-            await db.SaveChangesAsync(ct);               // the database assigns group.Id here
++            byName[name] = attribute;
++            changed = true;
++        }
++        if (changed) await db.SaveChangesAsync(ct);   // new attributes get their Ids here
++
++        return (byName, changed);
++    }
++
++    /// <summary>One mapping per variant and attribute (Product_ProductAttribute_Mapping), keyed by (product Id, attribute Id).</summary>
++    public async Task<(Dictionary<(int ProductId, int AttributeId), ProductProductAttributeMapping> Mappings, bool Changed)> RunMappingsAsync(
++        IReadOnlyList<VariantInfo> infos, IReadOnlyDictionary<int, Product> byIndex,
++        IReadOnlyDictionary<string, ProductAttribute> attributes, CancellationToken ct)
++    {
++        var mappings = new Dictionary<(int ProductId, int AttributeId), ProductProductAttributeMapping>();
+ 
++        var wanted = new List<(int ProductId, int AttributeId, int Order)>();
++        foreach (var info in infos.Where(i => !i.IsAssociated && i.Attributes is { Count: > 0 }))
++        {
++            var productId = byIndex[info.Index].Id;   // temporary page key -> real Id
++            for (var i = 0; i < info.Attributes!.Count; i++)
++                wanted.Add((productId, attributes[info.Attributes[i].Name].Id, i));
++        }
++        if (wanted.Count == 0) return (mappings, false);
++
++        var productIds = wanted.Select(w => w.ProductId).Distinct().ToList();
++        var existing = await db.ProductProductAttributeMappings.Where(m => productIds.Contains(m.ProductId)).OrderBy(m => m.Id).ToListAsync(ct);
++        foreach (var mapping in existing) mappings.TryAdd((mapping.ProductId, mapping.ProductAttributeId), mapping);
++
++        var changed = false;
++        foreach (var (productId, attributeId, order) in wanted.Where(w => !mappings.ContainsKey((w.ProductId, w.AttributeId))))
++        {
++            var mapping = new ProductProductAttributeMapping
++            {
++                ProductId = productId,
++                ProductAttributeId = attributeId,
++                AttributeControlTypeId = config.GetNumber("ProductAttributeControlTypeId"),
++                DisplayOrder = order
++            };
++            db.ProductProductAttributeMappings.Add(mapping);
++            mappings[(productId, attributeId)] = mapping;
++            changed = true;
+         }
+-        return (variantAtrributes, true);
++        if (changed) await db.SaveChangesAsync(ct);   // new mappings get their Ids here
++
++        return (mappings, changed);
++    }
++
++    /// <summary>The values of each mapping (the dropdown options) and the predefined values of each attribute. Existing ones are skipped.</summary>
++    public async Task<bool> RunValuesAsync(
++        IReadOnlyList<VariantInfo> infos, IReadOnlyDictionary<int, Product> byIndex,
++        IReadOnlyDictionary<string, ProductAttribute> attributes,
++        IReadOnlyDictionary<(int ProductId, int AttributeId), ProductProductAttributeMapping> mappings, CancellationToken ct)
++    {
++        var rows = infos.Where(i => !i.IsAssociated && i.Attributes is { Count: > 0 })
++            .SelectMany(info => info.Attributes!.Select(a => (ProductId: byIndex[info.Index].Id, Attribute: attributes[a.Name], a.Options)))
++            .ToList();
++        if (rows.Count == 0) return false;
++
++        // Values of the mappings: one query for all the mappings of the page.
++        var mappingIds = rows.Select(r => mappings[(r.ProductId, r.Attribute.Id)].Id).Distinct().ToList();
++        var values = await db.ProductAttributeValues
++            .Where(v => mappingIds.Contains(v.ProductAttributeMappingId))
++            .Select(v => new { v.ProductAttributeMappingId, v.Name })
++            .ToListAsync(ct);
++        var haveValues = values.Select(v => $"{v.ProductAttributeMappingId}|{v.Name.ToLowerInvariant()}").ToHashSet();
++
++        foreach (var row in rows)
++        {
++            var mappingId = mappings[(row.ProductId, row.Attribute.Id)].Id;
++            for (var j = 0; j < row.Options.Count; j++)
++            {
++                if (!haveValues.Add($"{mappingId}|{row.Options[j].ToLowerInvariant()}")) continue;
++                db.ProductAttributeValues.Add(new ProductAttributeValue
++                {
++                    ProductAttributeMappingId = mappingId,
++                    Name = row.Options[j],
++                    AttributeValueTypeId = 0,
++                    DisplayOrder = j + 1
++                });
++            }
++        }
++
++        // Predefined values are shared by attribute.
++        var attributeIds = rows.Select(r => r.Attribute.Id).Distinct().ToList();
++        var predefined = await db.PredefinedProductAttributeValues
++            .Where(v => attributeIds.Contains(v.ProductAttributeId))
++            .Select(v => new { v.ProductAttributeId, v.Name })
++            .ToListAsync(ct);
++        var havePredefined = predefined.Select(v => $"{v.ProductAttributeId}|{v.Name.ToLowerInvariant()}").ToHashSet();
++
++        foreach (var row in rows)
++        {
++            foreach (var option in row.Options)
++            {
++                if (!havePredefined.Add($"{row.Attribute.Id}|{option.ToLowerInvariant()}")) continue;
++                db.PredefinedProductAttributeValues.Add(new PredefinedProductAttributeValue
++                {
++                    ProductAttributeId = row.Attribute.Id,
++                    Name = option,
++                    IsPreSelected = false,
++                    DisplayOrder = 0
++                });
++            }
++        }
++
++        return await db.SaveChangesAsync(ct) > 0;
+     }
+ }
+-- 
+2.43.0
+
