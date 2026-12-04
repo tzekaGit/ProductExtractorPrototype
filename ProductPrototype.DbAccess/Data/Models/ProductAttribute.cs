@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
 namespace ProductPrototype.DbAccess.Data.Models;
@@ -12,10 +12,4 @@ public partial class ProductAttribute
     public string Name { get; set; } = null!;
 
     public string? Description { get; set; }
-
-    [InverseProperty("ProductAttribute")]
-    public virtual ICollection<PredefinedProductAttributeValue> PredefinedProductAttributeValues { get; set; } = new List<PredefinedProductAttributeValue>();
-
-    [InverseProperty("ProductAttribute")]
-    public virtual ICollection<ProductProductAttributeMapping> ProductProductAttributeMappings { get; set; } = new List<ProductProductAttributeMapping>();
 }

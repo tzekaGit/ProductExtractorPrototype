@@ -1,5 +1,4 @@
 using HtmlAgilityPack;
-using ProductPrototype.DbAccess.Data.Models;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -104,7 +103,46 @@ public sealed class HtmlPageParser(ExtractionConfig config)
             Price: prices.Count > 0 ? prices[^1] : 0,
             OldPrice: prices.Count > 1 ? prices[0] : 0,
             IsAssociated: false,
-            Specification: ReadSpecification(table));
+            Specification: ReadSpecification(table),
+            Attributes: ReadAttributes(table));
+    }
+
+    // The attributes of a variant row: colour dropdowns (the selected placeholder, e.g. "Choose Seat Color", names the attribute
+    // and the other options are its values) and text cells such as "Black Frame" (one value: the text itself).
+    private List<AttributeInfo> ReadAttributes(HtmlNode table)
+    {
+        var attributes = new List<AttributeInfo>();
+        var colorWord = config.GetString("AttributeColorWord");
+
+        foreach (var select in table.SelectNodes(config.GetXPath("TableAttributes"))?.ToList() ?? new List<HtmlNode>())
+        {
+            var label = select.SelectSingleNode(config.GetXPath("AttributePlaceholder"))?.GetAttributeValue("value", "").Trim() ?? "";
+            if (!label.Contains(colorWord, StringComparison.OrdinalIgnoreCase)) continue;   // only colour dropdowns, as before
+
+            var name = label.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim();
+            var options = select.SelectNodes(config.GetXPath("AttributeOptions"))?
+                              .Where(o => o.GetAttributeValue("value", "").Trim().Length > 0)
+                              .Select(o => Clean(o.InnerText))
+                              .Where(text => text.Length > 0)
+                              .Distinct(StringComparer.OrdinalIgnoreCase)
+                              .ToList() ?? new List<string>();
+
+            if (name.Length > 0 && options.Count > 0) attributes.Add(new AttributeInfo(name, options));
+        }
+
+        foreach (var cell in table.SelectNodes(config.GetXPath("TextAttributeCells"))?.ToList() ?? new List<HtmlNode>())
+        {
+            var text = Clean(cell.InnerText);
+            if (text.Length == 0 || Regex.IsMatch(text, config.GetString("QuantityRangePattern"))) continue;   // the quantity tier
+
+            var name = Regex.IsMatch(text, config.GetString("FrameTextPattern")) ? config.GetString("FrameAttributeName") : config.GetString("TextAttributeName");
+            attributes.Add(new AttributeInfo(name, new[] { text }));
+        }
+
+        // The same name twice in one row: keep one attribute with all its values.
+        return attributes.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new AttributeInfo(g.First().Name, g.SelectMany(a => a.Options).Distinct(StringComparer.OrdinalIgnoreCase).ToList()))
+            .ToList();
     }
 
     // The second column: the cell right after the SKU cell. Empty means the row has no option.
@@ -112,83 +150,6 @@ public sealed class HtmlPageParser(ExtractionConfig config)
     {
         var text = Clean(table.SelectSingleNode(config.GetXPath("TableSpecification"))?.InnerText);
         return text.Length > 0 ? text : null;
-    }
-
-
-    // The third/fourth column: the cell right after the specifications cell. Empty means the row has no option.
-    /// <summary>
-    /// ReadAttributes(HtmlNode table)
-    /// </summary>
-    /// <param name="table"></param>
-    /// <returns></returns>
-    public List<ProductAttribute>? ReadAttributes(HtmlDoc doc)
-    {
-        var selects = doc.Nodes("TableAttributes")
-                         ?? throw new InvalidDataException($"Attribute not found ({config.GetXPath("TableAttributes")}).");
-
-        ProductAttribute productAttribute = default;
-        List<ProductAttribute> productAttributes = default;
-        List<ProductProductAttributeMapping> productProductAttributeMappings = default;
-
-        //select product attributes nodes from the table
-
-
-        if (selects != null)
-        {
-            //create new product attribute mappings for each select node
-            productProductAttributeMappings = new List<ProductProductAttributeMapping>();
-            for (var i = 0; i < selects.Count; i++)
-            {
-                var select = selects[i];
-                productAttribute = new ProductAttribute();
-
-                // Skip the first option if it is a placeholder (e.g., "Choose an option")
-                var firstOption = select.SelectSingleNode("option[@selected]");
-                if (firstOption == null) continue;
-
-                string firstOptionValue = firstOption.GetAttributeValue("value", "").Trim();
-
-                // Extract attribute name from the first option
-                productAttribute.Name = firstOptionValue.IndexOf("Color", StringComparison.OrdinalIgnoreCase) >= 0 ? firstOptionValue.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim() : "Color";
-
-                var productProductAttributeMapping = new ProductProductAttributeMapping { AttributeControlTypeId = 1, DisplayOrder = i };
-
-                productProductAttributeMapping.ProductAttributeValues = ProcessAttributeOptions(productAttribute.Name, select);
-                //Create attribute  mapping for each attribute
-                productAttribute.ProductProductAttributeMappings.Add(productProductAttributeMapping);
-
-                //Add attribute to the list of product attributes
-                productAttributes.Add(productAttribute);
-            }
-        }
-
-        if (selects == null || selects.Count == 1)
-        {
-            // CreateAttributeFromText(row, product);
-        }
-
-        return productAttributes;
-    }
-
-    private List<ProductAttributeValue> ProcessAttributeOptions(string attributeName, HtmlNode select)
-    {
-        List<ProductAttributeValue> productAttributeValues = new();
-        // Extract valid <option> nodes (excluding disabled and the first "Choose" option)
-        var optionNodes = select.SelectNodes("option[not(@selected) and not(@disabled)]");
-        int displayOrder = 0;
-
-        if (optionNodes != null && optionNodes.Count > 0)
-        {
-            for (var i = 0; i < optionNodes.Count; i++)
-            {
-                var opt = optionNodes[i];
-                // Extract value attribute
-                string valueAttr = opt.GetAttributeValue("value", "").Trim();
-                string displayText = HtmlEntity.DeEntitize(opt.InnerText.Trim());
-                productAttributeValues.Add(new ProductAttributeValue { Name = displayText, DisplayOrder = i });
-            }
-        }
-        return productAttributeValues;
     }
 
 

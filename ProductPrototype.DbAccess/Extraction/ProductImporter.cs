@@ -45,8 +45,6 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         // 3. The variants and associated products from the pricing tables. Index is a temporary key; it becomes a real Id after the save.
         var variantInfos = parser.ParseVariants(doc, parent.Name);
 
-        var variantAtrributes = parser.ReadAttributes(doc);
-
         //================================================
         // Begin transaction: if any step fails, the database is rolled back and the next file can be imported.
         // ================================================
@@ -74,9 +72,6 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         var relatedChanged = await productStep.RunRelatedProductsAsync(variantInfos, variants, ct);
         changed |= variantsChanged | relatedChanged;
 
-        // 6. The variant attributes are shared by every product: find them, or create them.    
-        attributeStep.RunAsync(variantAtrributes, ct);   // shared by every product: find it, or create it    
-
         // // 3. Pictures belong to the parent.
         // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
 
@@ -97,6 +92,12 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         // 7. Each variant is mapped to the option of its group header (ProductGrouping1), e.g. "Flat Park Bench | 6' Length".
         var groupMappingsChanged = await specificationStep.RunVariantMappingsAsync(variantInfos, variants, options, v => v.Group, ct);
         changed |= groupMappingsChanged;
+
+        // 8. The colour attributes of each variant: shared attributes, one mapping per variant and attribute, and the values (the options).
+        var (attributes, attributesChanged) = await attributeStep.RunAttributesAsync(variantInfos, ct);
+        var (attributeMappings, attributeMappingsChanged) = await attributeStep.RunMappingsAsync(variantInfos, variants, attributes, ct);
+        var attributeValuesChanged = await attributeStep.RunValuesAsync(variantInfos, variants, attributes, attributeMappings, ct);
+        changed |= attributesChanged | attributeMappingsChanged | attributeValuesChanged;
 
         await tx.CommitAsync(ct);
         return Result(parent, isNew ? ImportStatus.Created : changed ? ImportStatus.Updated : ImportStatus.Unchanged, warnings);

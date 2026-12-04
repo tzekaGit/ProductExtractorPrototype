@@ -1,11 +1,12 @@
-﻿using Microsoft.EntityFrameworkCore;
+using System;
+using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
 
 namespace ProductPrototype.DbAccess.Data.Models;
 
 [Table("PredefinedProductAttributeValue")]
-[Index("ProductAttributeId", Name = "IX_PredefinedProductAttributeValue_ProductAttributeId")]
 public partial class PredefinedProductAttributeValue
 {
     [Key]
@@ -30,8 +31,4 @@ public partial class PredefinedProductAttributeValue
     public bool IsPreSelected { get; set; }
 
     public int DisplayOrder { get; set; }
-
-    [ForeignKey("ProductAttributeId")]
-    [InverseProperty("PredefinedProductAttributeValues")]
-    public virtual ProductAttribute ProductAttribute { get; set; } = null!;
 }

@@ -13,7 +13,10 @@
     "VariantSku": ".//td[starts-with(@class, 'model') or starts-with(@class, 'ocModel')]",
     "GroupHeaderText": ".//td[@class='item']//h2",
     "TableSpecification": ".//td[starts-with(@class, 'model')]/following-sibling::td[1]",
-    "TableAttributes": ".//td[starts-with(@class, 'detail')]/following-sibling::select",
+    "TableAttributes": ".//select[not(contains(@name,'QTY'))]",
+    "AttributePlaceholder": "option[@selected]",
+    "AttributeOptions": "option[not(@selected) and not(@disabled)]",
+    "TextAttributeCells": ".//td[starts-with(@class, 'model')]/following-sibling::td[position() > 1][starts-with(@class, 'detail')][not(.//select)]",
     "VariantWeight": ".//td[starts-with(@class, 'lbs')]",
     "VariantPrice": ".//td[contains(@class, 'price')]",
     "AssociatedName": ".//td[@class='ocDetail']//b",
@@ -25,6 +28,7 @@
     "OrderMinimumQuantity": 1,
     "OrderMaximumQuantity": 10,
     "AttributeTypeId": 0,
+    "ProductAttributeControlTypeId": 1, // 1 = drop-down list
     "ProductTypeId": 5,
     "MinVariantColumns": 5, // a table row with this many cells or more is a variant
     "MaxAssociatedColumns": 4 // a table row with this many cells or fewer is an associated product
@@ -34,7 +38,12 @@
     "SpecificationAttributeName": "ProductGrouping1",
     "TableSpecificationAttributeGroupName": "TableColumn1",
     "TableSpecificationAttributeName": "TableColumn1",
-    "AssociatedPricePattern": "\\$(\\d+(?:\\.\\d+)?)" // "$45/each" -> 45
+    "AssociatedPricePattern": "\\$(\\d+(?:\\.\\d+)?)", // "$45/each" -> 45
+    "AttributeColorWord": "Color", // only the dropdowns whose label has this word are attributes
+    "TextAttributeName": "Color", // attribute name of a text cell such as "Black (River Finish)"
+    "FrameAttributeName": "Frame Color", // attribute name of a text cell that matches FrameTextPattern
+    "FrameTextPattern": "(?i)\\s+frame$", // "Black Frame"
+    "QuantityRangePattern": "^\\(\\s*\\d+\\s*(?:to\\s*\\d+|\\+)\\s*Units?\\s*\\)$" // "(1 to 2 Units)" is the quantity tier, not an attribute
   },
   "Boolean": {
     "AllowFiltering": false,

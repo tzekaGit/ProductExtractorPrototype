@@ -17,4 +17,5 @@ public sealed record VariantInfo(
     decimal Price,
     decimal OldPrice,
     bool IsAssociated,
-    string? Specification = null);  // second column of the row (e.g. "Wall Mount"); the option of the TableColumn1 attribute
+    string? Specification = null,
+    IReadOnlyList<AttributeInfo>? Attributes = null);  // second column of the row (e.g. "Wall Mount"); the option of the TableColumn1 attribute

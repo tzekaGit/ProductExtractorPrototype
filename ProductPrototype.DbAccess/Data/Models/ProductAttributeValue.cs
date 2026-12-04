@@ -1,12 +1,12 @@
-﻿using Microsoft.EntityFrameworkCore;
+using System;
+using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
 
 namespace ProductPrototype.DbAccess.Data.Models;
 
 [Table("ProductAttributeValue")]
-[Index("ProductAttributeMappingId", Name = "IX_ProductAttributeValue_ProductAttributeMappingId")]
-[Index("ProductAttributeMappingId", "DisplayOrder", Name = "IX_ProductAttributeValue_ProductAttributeMappingId_DisplayOrder")]
 public partial class ProductAttributeValue
 {
     [Key]
@@ -46,11 +46,4 @@ public partial class ProductAttributeValue
     public int DisplayOrder { get; set; }
 
     public int? PictureId { get; set; }
-
-    [ForeignKey("ProductAttributeMappingId")]
-    [InverseProperty("ProductAttributeValues")]
-    public virtual ProductProductAttributeMapping ProductAttributeMapping { get; set; } = null!;
-
-    [InverseProperty("ProductAttributeValue")]
-    public virtual ICollection<ProductAttributeValuePicture> ProductAttributeValuePictures { get; set; } = new List<ProductAttributeValuePicture>();
 }
