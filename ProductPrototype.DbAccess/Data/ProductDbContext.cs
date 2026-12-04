@@ -13,6 +13,8 @@ public sealed class ProductDbContext(DbContextOptions<ProductDbContext> options)
     public DbSet<SpecificationAttributeOption> SpecificationAttributeOptions => Set<SpecificationAttributeOption>();
     public DbSet<ProductSpecificationAttributeMapping> ProductSpecificationAttributeMappings => Set<ProductSpecificationAttributeMapping>();
 
+    public DbSet<ProductAttribute> ProductAttributes => Set<ProductAttribute>();
+    public DbSet<ProductProductAttributeMapping> ProductProductAttributeMappings => Set<ProductProductAttributeMapping>();
     public DbSet<ProductAttributeValue> ProductAttributeValues => Set<ProductAttributeValue>();
 
 }

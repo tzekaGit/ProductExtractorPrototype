@@ -16,6 +16,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ProductImporter>();
         services.AddScoped<SpecificationStep>();
         services.AddScoped<ProductStep>();
+        services.AddScoped<AttributeStep>();
 
         // services.AddScoped<VariantStep>();   // next
         return services;

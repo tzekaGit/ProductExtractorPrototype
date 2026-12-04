@@ -121,14 +121,17 @@ public sealed class HtmlPageParser(ExtractionConfig config)
     /// </summary>
     /// <param name="table"></param>
     /// <returns></returns>
-    private List<ProductAttribute>? ReadAttributes(HtmlNode table)
+    public List<ProductAttribute>? ReadAttributes(HtmlDoc doc)
     {
+        var selects = doc.Nodes("TableAttributes")
+                         ?? throw new InvalidDataException($"Attribute not found ({config.GetXPath("TableAttributes")}).");
+
         ProductAttribute productAttribute = default;
         List<ProductAttribute> productAttributes = default;
         List<ProductProductAttributeMapping> productProductAttributeMappings = default;
 
         //select product attributes nodes from the table
-        var selects = table.SelectNodes(config.GetXPath("TableAttributes"));
+
 
         if (selects != null)
         {

@@ -10,7 +10,7 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
 public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null, IReadOnlyList<string>? Warnings = null);
 
 /// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep productStep, SpecificationStep specificationStep)
+public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep productStep, SpecificationStep specificationStep, AttributeStep attributeStep)
 {
     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
     {
@@ -45,6 +45,8 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         // 3. The variants and associated products from the pricing tables. Index is a temporary key; it becomes a real Id after the save.
         var variantInfos = parser.ParseVariants(doc, parent.Name);
 
+        var variantAtrributes = parser.ReadAttributes(doc);
+
         //================================================
         // Begin transaction: if any step fails, the database is rolled back and the next file can be imported.
         // ================================================
@@ -71,6 +73,9 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         // 5. Each associated product is linked to the variant it follows.
         var relatedChanged = await productStep.RunRelatedProductsAsync(variantInfos, variants, ct);
         changed |= variantsChanged | relatedChanged;
+
+        // 6. The variant attributes are shared by every product: find them, or create them.    
+        attributeStep.RunAsync(variantAtrributes, ct);   // shared by every product: find it, or create it    
 
         // // 3. Pictures belong to the parent.
         // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
