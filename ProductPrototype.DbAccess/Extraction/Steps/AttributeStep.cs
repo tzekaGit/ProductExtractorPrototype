@@ -36,11 +36,11 @@ public sealed class AttributeStep(ProductDbContext db, ExtractionConfig config)
     }
 
     /// <summary>One mapping per variant and attribute (Product_ProductAttribute_Mapping), keyed by (product Id, attribute Id).</summary>
-    public async Task<(Dictionary<(int ProductId, int AttributeId), ProductProductAttributeMapping> Mappings, bool Changed)> RunMappingsAsync(
+    public async Task<(Dictionary<(int ProductId, int AttributeId), ProductAttributeMapping> Mappings, bool Changed)> RunMappingsAsync(
         IReadOnlyList<VariantInfo> infos, IReadOnlyDictionary<int, Product> byIndex,
         IReadOnlyDictionary<string, ProductAttribute> attributes, CancellationToken ct)
     {
-        var mappings = new Dictionary<(int ProductId, int AttributeId), ProductProductAttributeMapping>();
+        var mappings = new Dictionary<(int ProductId, int AttributeId), ProductAttributeMapping>();
 
         var wanted = new List<(int ProductId, int AttributeId, int Order)>();
         foreach (var info in infos.Where(i => !i.IsAssociated && i.Attributes is { Count: > 0 }))
@@ -52,20 +52,20 @@ public sealed class AttributeStep(ProductDbContext db, ExtractionConfig config)
         if (wanted.Count == 0) return (mappings, false);
 
         var productIds = wanted.Select(w => w.ProductId).Distinct().ToList();
-        var existing = await db.ProductProductAttributeMappings.Where(m => productIds.Contains(m.ProductId)).OrderBy(m => m.Id).ToListAsync(ct);
+        var existing = await db.ProductAttributeMappings.Where(m => productIds.Contains(m.ProductId)).OrderBy(m => m.Id).ToListAsync(ct);
         foreach (var mapping in existing) mappings.TryAdd((mapping.ProductId, mapping.ProductAttributeId), mapping);
 
         var changed = false;
         foreach (var (productId, attributeId, order) in wanted.Where(w => !mappings.ContainsKey((w.ProductId, w.AttributeId))))
         {
-            var mapping = new ProductProductAttributeMapping
+            var mapping = new ProductAttributeMapping
             {
                 ProductId = productId,
                 ProductAttributeId = attributeId,
                 AttributeControlTypeId = config.GetNumber("ProductAttributeControlTypeId"),
                 DisplayOrder = order
             };
-            db.ProductProductAttributeMappings.Add(mapping);
+            db.ProductAttributeMappings.Add(mapping);
             mappings[(productId, attributeId)] = mapping;
             changed = true;
         }
@@ -78,7 +78,7 @@ public sealed class AttributeStep(ProductDbContext db, ExtractionConfig config)
     public async Task<bool> RunValuesAsync(
         IReadOnlyList<VariantInfo> infos, IReadOnlyDictionary<int, Product> byIndex,
         IReadOnlyDictionary<string, ProductAttribute> attributes,
-        IReadOnlyDictionary<(int ProductId, int AttributeId), ProductProductAttributeMapping> mappings, CancellationToken ct)
+        IReadOnlyDictionary<(int ProductId, int AttributeId), ProductAttributeMapping> mappings, CancellationToken ct)
     {
         var rows = infos.Where(i => !i.IsAssociated && i.Attributes is { Count: > 0 })
             .SelectMany(info => info.Attributes!.Select(a => (ProductId: byIndex[info.Index].Id, Attribute: attributes[a.Name], a.Options)))

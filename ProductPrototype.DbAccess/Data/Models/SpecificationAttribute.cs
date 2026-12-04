@@ -1,28 +1,26 @@
-﻿using System;
-using System.Collections.Generic;
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Microsoft.EntityFrameworkCore;
+﻿using System.ComponentModel.DataAnnotations.Schema;
 
 namespace ProductPrototype.DbAccess.Data.Models;
 
+/// <summary>
+/// Represents a specification attribute
+/// </summary>
+/// 
 [Table("SpecificationAttribute")]
-[Index("SpecificationAttributeGroupId", Name = "IX_SpecificationAttribute_SpecificationAttributeGroupId")]
-public partial class SpecificationAttribute
+public partial class SpecificationAttribute : BaseEntity
 {
-    [Key]
-    public int Id { get; set; }
+    /// <summary>
+    /// Gets or sets the name
+    /// </summary>
+    public string Name { get; set; }
 
-    public string Name { get; set; } = null!;
-
-    public int? SpecificationAttributeGroupId { get; set; }
-
+    /// <summary>
+    /// Gets or sets the display order
+    /// </summary>
     public int DisplayOrder { get; set; }
 
-    [ForeignKey("SpecificationAttributeGroupId")]
-    [InverseProperty("SpecificationAttributes")]
-    public virtual SpecificationAttributeGroup? SpecificationAttributeGroup { get; set; }
-
-    [InverseProperty("SpecificationAttribute")]
-    public virtual ICollection<SpecificationAttributeOption> SpecificationAttributeOptions { get; set; } = new List<SpecificationAttributeOption>();
+    /// <summary>
+    /// Gets or sets the specification attribute group identifier
+    /// </summary>
+    public int? SpecificationAttributeGroupId { get; set; }
 }

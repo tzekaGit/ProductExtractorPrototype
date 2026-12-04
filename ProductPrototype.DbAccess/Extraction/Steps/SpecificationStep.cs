@@ -85,7 +85,7 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
         var productId = product.Id;
         var optionIds = options.Select(o => o.Id).ToList();
 
-        var linked = await db.ProductSpecificationAttributeMappings
+        var linked = await db.ProductSpecificationAttributes
             .Where(m => m.ProductId == productId && optionIds.Contains(m.SpecificationAttributeOptionId))
             .Select(m => m.SpecificationAttributeOptionId)
             .ToListAsync(ct);
@@ -94,7 +94,7 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
         {
             if (linked.Contains(options[i].Id)) continue;
 
-            db.ProductSpecificationAttributeMappings.Add(new ProductSpecificationAttributeMapping
+            db.ProductSpecificationAttributes.Add(new ProductSpecificationAttribute
             {
                 ProductId = productId,
                 SpecificationAttributeOptionId = options[i].Id,
@@ -126,7 +126,7 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
 
         var productIds = pairs.Select(p => p.ProductId).Distinct().ToList();
         var optionIds = pairs.Select(p => p.OptionId).Distinct().ToList();
-        var linked = await db.ProductSpecificationAttributeMappings
+        var linked = await db.ProductSpecificationAttributes
             .Where(m => productIds.Contains(m.ProductId) && optionIds.Contains(m.SpecificationAttributeOptionId))
             .Select(m => new { m.ProductId, m.SpecificationAttributeOptionId })
             .ToListAsync(ct);
@@ -135,7 +135,7 @@ public sealed class SpecificationStep(ProductDbContext db, ExtractionConfig conf
         {
             if (linked.Any(l => l.ProductId == productId && l.SpecificationAttributeOptionId == optionId)) continue;
 
-            db.ProductSpecificationAttributeMappings.Add(new ProductSpecificationAttributeMapping
+            db.ProductSpecificationAttributes.Add(new ProductSpecificationAttribute
             {
                 ProductId = productId,
                 SpecificationAttributeOptionId = optionId,

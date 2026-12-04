@@ -1,15 +1,17 @@
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-
 namespace ProductPrototype.DbAccess.Data.Models;
 
-[Table("ProductAttribute")]
-public partial class ProductAttribute
+/// <summary>
+/// Represents a product attribute
+/// </summary>
+public partial class ProductAttribute : BaseEntity
 {
-    [Key]
-    public int Id { get; set; }
+    /// <summary>
+    /// Gets or sets the name
+    /// </summary>
+    public string Name { get; set; }
 
-    public string Name { get; set; } = null!;
-
-    public string? Description { get; set; }
+    /// <summary>
+    /// Gets or sets the description
+    /// </summary>
+    public string Description { get; set; }
 }

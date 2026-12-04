@@ -1,29 +1,27 @@
-﻿using Microsoft.EntityFrameworkCore;
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
+﻿namespace ProductPrototype.DbAccess.Data.Models;
 
-namespace ProductPrototype.DbAccess.Data.Models;
-
-[Table("SpecificationAttributeOption")]
-[Index("SpecificationAttributeId", Name = "IX_SpecificationAttributeOption_SpecificationAttributeId")]
-public partial class SpecificationAttributeOption
+/// <summary>
+/// Represents a specification attribute option
+/// </summary>
+public partial class SpecificationAttributeOption : BaseEntity
 {
-    [Key]
-    public int Id { get; set; }
-
-    public string Name { get; set; } = null!;
-
-    [StringLength(100)]
-    public string? ColorSquaresRgb { get; set; }
-
+    /// <summary>
+    /// Gets or sets the specification attribute identifier
+    /// </summary>
     public int SpecificationAttributeId { get; set; }
 
+    /// <summary>
+    /// Gets or sets the name
+    /// </summary>
+    public string Name { get; set; }
+
+    /// <summary>
+    /// Gets or sets the color RGB value (used when you want to display "Color squares" instead of text)
+    /// </summary>
+    public string ColorSquaresRgb { get; set; }
+
+    /// <summary>
+    /// Gets or sets the display order
+    /// </summary>
     public int DisplayOrder { get; set; }
-
-    [InverseProperty("SpecificationAttributeOption")]
-    public virtual ICollection<ProductSpecificationAttributeMapping> ProductSpecificationAttributeMappings { get; set; } = new List<ProductSpecificationAttributeMapping>();
-
-    [ForeignKey("SpecificationAttributeId")]
-    [InverseProperty("SpecificationAttributeOptions")]
-    public virtual SpecificationAttribute SpecificationAttribute { get; set; } = null!;
 }
