@@ -56,6 +56,13 @@ public sealed class AttributeStep(ProductDbContext db, ExtractionConfig config)
         foreach (var mapping in existing) mappings.TryAdd((mapping.ProductId, mapping.ProductAttributeId), mapping);
 
         var changed = false;
+        foreach (var (productId, attributeId, order) in wanted.Where(w => mappings.ContainsKey((w.ProductId, w.AttributeId))))
+        {
+            var mapping = mappings[(productId, attributeId)];
+            if (mapping.DisplayOrder == order) continue;
+            mapping.DisplayOrder = order;   // an earlier import may have stored another order (Color must be first)
+            changed = true;
+        }
         foreach (var (productId, attributeId, order) in wanted.Where(w => !mappings.ContainsKey((w.ProductId, w.AttributeId))))
         {
             var mapping = new ProductAttributeMapping

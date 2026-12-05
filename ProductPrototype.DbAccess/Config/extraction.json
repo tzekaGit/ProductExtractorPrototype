@@ -39,6 +39,7 @@
     "TableSpecificationAttributeGroupName": "TableColumn1",
     "TableSpecificationAttributeName": "TableColumn1",
     "AssociatedPricePattern": "\\$(\\d+(?:\\.\\d+)?)", // "$45/each" -> 45
+    "AttributeDefaultLabelPattern": "(?i)^choose one$", // a dropdown with this placeholder is the default attribute (TextAttributeName)
     "AttributeColorWord": "Color", // only the dropdowns whose label has this word are attributes
     "TextAttributeName": "Color", // attribute name of a text cell such as "Black (River Finish)"
     "FrameAttributeName": "Frame Color", // attribute name of a text cell that matches FrameTextPattern

@@ -113,13 +113,16 @@ public sealed class HtmlPageParser(ExtractionConfig config)
     {
         var attributes = new List<AttributeInfo>();
         var colorWord = config.GetString("AttributeColorWord");
+        var defaultName = config.GetString("TextAttributeName");   // "Color"
 
         foreach (var select in table.SelectNodes(config.GetXPath("TableAttributes"))?.ToList() ?? new List<HtmlNode>())
         {
             var label = select.SelectSingleNode(config.GetXPath("AttributePlaceholder"))?.GetAttributeValue("value", "").Trim() ?? "";
-            if (!label.Contains(colorWord, StringComparison.OrdinalIgnoreCase)) continue;   // only colour dropdowns, as before
+            // A generic placeholder ("Choose One") carries no name: the attribute is the default one, "Color".
+            var isDefault = Regex.IsMatch(label, config.GetString("AttributeDefaultLabelPattern"));
+            if (!isDefault && !label.Contains(colorWord, StringComparison.OrdinalIgnoreCase)) continue;   // only colour dropdowns, as before
 
-            var name = label.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim();
+            var name = isDefault ? defaultName : label.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim();
             var options = select.SelectNodes(config.GetXPath("AttributeOptions"))?
                               .Where(o => o.GetAttributeValue("value", "").Trim().Length > 0)
                               .Select(o => Clean(o.InnerText))
@@ -140,8 +143,10 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         }
 
         // The same name twice in one row: keep one attribute with all its values.
+        // The default attribute ("Color") goes first; OrderBy is stable, so the others keep their page order.
         return attributes.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
             .Select(g => new AttributeInfo(g.First().Name, g.SelectMany(a => a.Options).Distinct(StringComparer.OrdinalIgnoreCase).ToList()))
+            .OrderBy(a => a.Name.Equals(defaultName, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ToList();
     }
 
