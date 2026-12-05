@@ -1,0 +1,79 @@
+From f356c043a39c46f57a4b6c749dd412470050b82a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 18:51:32 +0000
+Subject: [PATCH] Color attribute first; default 'Choose One' dropdown to
+ Color; refresh mapping order on re-import
+
+---
+ ProductPrototype.DbAccess/Config/extraction.json         | 1 +
+ ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs   | 9 +++++++--
+ .../Extraction/Steps/AttributeStep.cs                    | 7 +++++++
+ 3 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/ProductPrototype.DbAccess/Config/extraction.json b/ProductPrototype.DbAccess/Config/extraction.json
+index e6d4dbc..4261952 100644
+--- a/ProductPrototype.DbAccess/Config/extraction.json
++++ b/ProductPrototype.DbAccess/Config/extraction.json
+@@ -39,6 +39,7 @@
+     "TableSpecificationAttributeGroupName": "TableColumn1",
+     "TableSpecificationAttributeName": "TableColumn1",
+     "AssociatedPricePattern": "\\$(\\d+(?:\\.\\d+)?)", // "$45/each" -> 45
++    "AttributeDefaultLabelPattern": "(?i)^choose one$", // a dropdown with this placeholder is the default attribute (TextAttributeName)
+     "AttributeColorWord": "Color", // only the dropdowns whose label has this word are attributes
+     "TextAttributeName": "Color", // attribute name of a text cell such as "Black (River Finish)"
+     "FrameAttributeName": "Frame Color", // attribute name of a text cell that matches FrameTextPattern
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index 8724b66..3b26d3e 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -113,13 +113,16 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+     {
+         var attributes = new List<AttributeInfo>();
+         var colorWord = config.GetString("AttributeColorWord");
++        var defaultName = config.GetString("TextAttributeName");   // "Color"
+ 
+         foreach (var select in table.SelectNodes(config.GetXPath("TableAttributes"))?.ToList() ?? new List<HtmlNode>())
+         {
+             var label = select.SelectSingleNode(config.GetXPath("AttributePlaceholder"))?.GetAttributeValue("value", "").Trim() ?? "";
+-            if (!label.Contains(colorWord, StringComparison.OrdinalIgnoreCase)) continue;   // only colour dropdowns, as before
++            // A generic placeholder ("Choose One") carries no name: the attribute is the default one, "Color".
++            var isDefault = Regex.IsMatch(label, config.GetString("AttributeDefaultLabelPattern"));
++            if (!isDefault && !label.Contains(colorWord, StringComparison.OrdinalIgnoreCase)) continue;   // only colour dropdowns, as before
+ 
+-            var name = label.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim();
++            var name = isDefault ? defaultName : label.Replace("Choose", "", StringComparison.OrdinalIgnoreCase).Trim();
+             var options = select.SelectNodes(config.GetXPath("AttributeOptions"))?
+                               .Where(o => o.GetAttributeValue("value", "").Trim().Length > 0)
+                               .Select(o => Clean(o.InnerText))
+@@ -140,8 +143,10 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         }
+ 
+         // The same name twice in one row: keep one attribute with all its values.
++        // The default attribute ("Color") goes first; OrderBy is stable, so the others keep their page order.
+         return attributes.GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+             .Select(g => new AttributeInfo(g.First().Name, g.SelectMany(a => a.Options).Distinct(StringComparer.OrdinalIgnoreCase).ToList()))
++            .OrderBy(a => a.Name.Equals(defaultName, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+             .ToList();
+     }
+ 
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/AttributeStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/AttributeStep.cs
+index e9472ff..f5145cb 100644
+--- a/ProductPrototype.DbAccess/Extraction/Steps/AttributeStep.cs
++++ b/ProductPrototype.DbAccess/Extraction/Steps/AttributeStep.cs
+@@ -56,6 +56,13 @@ public sealed class AttributeStep(ProductDbContext db, ExtractionConfig config)
+         foreach (var mapping in existing) mappings.TryAdd((mapping.ProductId, mapping.ProductAttributeId), mapping);
+ 
+         var changed = false;
++        foreach (var (productId, attributeId, order) in wanted.Where(w => mappings.ContainsKey((w.ProductId, w.AttributeId))))
++        {
++            var mapping = mappings[(productId, attributeId)];
++            if (mapping.DisplayOrder == order) continue;
++            mapping.DisplayOrder = order;   // an earlier import may have stored another order (Color must be first)
++            changed = true;
++        }
+         foreach (var (productId, attributeId, order) in wanted.Where(w => !mappings.ContainsKey((w.ProductId, w.AttributeId))))
+         {
+             var mapping = new ProductAttributeMapping
+-- 
+2.43.0
+
