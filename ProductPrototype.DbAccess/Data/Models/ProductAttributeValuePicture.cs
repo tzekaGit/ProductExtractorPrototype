@@ -1,23 +1,17 @@
-﻿using System;
-using System.Collections.Generic;
-using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
-using Microsoft.EntityFrameworkCore;
+﻿namespace ProductPrototype.DbAccess.Data.Models;
 
-namespace ProductPrototype.DbAccess.Data.Models;
-
-[Table("ProductAttributeValuePicture")]
-[Index("ProductAttributeValueId", Name = "IX_ProductAttributeValuePicture_ProductAttributeValueId")]
-public partial class ProductAttributeValuePicture
+/// <summary>
+/// Represents a product attribute value picture
+/// </summary>
+public partial class ProductAttributeValuePicture : BaseEntity
 {
-    [Key]
-    public int Id { get; set; }
-
+    /// <summary>
+    /// Gets or sets the product attribute value id
+    /// </summary>
     public int ProductAttributeValueId { get; set; }
 
+    /// <summary>
+    /// Gets or sets the picture (identifier) associated with this value. This picture should replace a product main picture once clicked (selected).
+    /// </summary>
     public int PictureId { get; set; }
-
-    [ForeignKey("ProductAttributeValueId")]
-    [InverseProperty("ProductAttributeValuePictures")]
-    public virtual ProductAttributeValue ProductAttributeValue { get; set; } = null!;
 }
