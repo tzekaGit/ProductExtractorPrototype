@@ -1,6 +1,6 @@
 using ProductPrototype.DbAccess.Data.Models;
 
-namespace ProductPrototype.DbAccess.Data.Configurations;
+namespace ProductPrototype.DbAccess.Data;
 
 /// <summary>
 /// Represents a predefined (default) product attribute value

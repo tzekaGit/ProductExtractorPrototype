@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using ProductPrototype.DbAccess.Data.Configurations;
 using ProductPrototype.DbAccess.Data.Models;
 
 namespace ProductPrototype.DbAccess.Data;
