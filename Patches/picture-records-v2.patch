@@ -1,0 +1,253 @@
+From b626b50de99dd1044101c1627346eec873c13da6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 10:38:16 +0000
+Subject: [PATCH] Add picture records: PictureStep, entity configurations, main
+ image extraction
+
+---
+ .../Config/extraction.json                    |  1 +
+ .../Configurations/PictureConfiguration.cs    | 30 ++++++++
+ .../Data/ProductDbContext.cs                  |  3 +
+ .../Extraction/HtmlPageParser.cs              |  3 +-
+ .../Extraction/ParentInfo.cs                  |  4 +-
+ .../Extraction/ProductImporter.cs             | 19 +++--
+ .../Extraction/ServiceCollectionExtensions.cs |  1 +
+ .../Extraction/Steps/PictureStep.cs           | 74 +++++++++++++++++++
+ 8 files changed, 126 insertions(+), 9 deletions(-)
+ create mode 100644 ProductPrototype.DbAccess/Data/Configurations/PictureConfiguration.cs
+ create mode 100644 ProductPrototype.DbAccess/Extraction/Steps/PictureStep.cs
+
+diff --git a/ProductPrototype.DbAccess/Config/extraction.json b/ProductPrototype.DbAccess/Config/extraction.json
+index 4261952..fd11140 100644
+--- a/ProductPrototype.DbAccess/Config/extraction.json
++++ b/ProductPrototype.DbAccess/Config/extraction.json
+@@ -4,6 +4,7 @@
+     "ProductTitle": "//div[@class='productHeaderTitle']/h1",
+     "ShortDescription": "(//div[@id='product']//p[contains(concat(' ', normalize-space(@class), ' '), ' justify ')])[1]",
+     "FullDescription": "//div[@id='product']",
++    "ProductImage": "(//div[@id='product']//div[@class='leftR']/a/img)[1]", // the main product image, e.g. /Images/940S-P6-001-M.jpg
+     "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]",
+     "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2",
+     "VariantTables": "//div[@id='pricing']/table[not(contains(concat(' ', normalize-space(@class), ' '), ' hiddenModels '))]",
+diff --git a/ProductPrototype.DbAccess/Data/Configurations/PictureConfiguration.cs b/ProductPrototype.DbAccess/Data/Configurations/PictureConfiguration.cs
+new file mode 100644
+index 0000000..140ff45
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Data/Configurations/PictureConfiguration.cs
+@@ -0,0 +1,30 @@
++﻿using Microsoft.EntityFrameworkCore;
++using Microsoft.EntityFrameworkCore.Metadata.Builders;
++using ProductPrototype.DbAccess.Data.Models;
++
++namespace ProductPrototype.DbAccess.Data.Configurations;
++
++public sealed class PictureConfiguration : IEntityTypeConfiguration<Picture>
++{
++    public void Configure(EntityTypeBuilder<Picture> builder)
++    {
++        builder.ToTable("Picture");
++        builder.HasKey(x => x.Id);
++        builder.Property(x => x.MimeType).IsRequired();
++    }
++}
++
++public sealed class ProductPictureConfiguration : IEntityTypeConfiguration<ProductPicture>
++{
++    public void Configure(EntityTypeBuilder<ProductPicture> builder)
++    {
++        builder.ToTable("Product_Picture_Mapping");
++        builder.HasKey(x => x.Id);
++        builder.HasIndex(x => x.ProductId);
++        builder.HasIndex(x => x.PictureId);
++
++        // nopCommerce declares both foreign keys; the picture is saved first, so the order of the inserts is safe.
++        builder.HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Cascade);
++        builder.HasOne<Picture>().WithMany().HasForeignKey(x => x.PictureId).OnDelete(DeleteBehavior.Cascade);
++    }
++}
+diff --git a/ProductPrototype.DbAccess/Data/ProductDbContext.cs b/ProductPrototype.DbAccess/Data/ProductDbContext.cs
+index 044fb83..394002f 100644
+--- a/ProductPrototype.DbAccess/Data/ProductDbContext.cs
++++ b/ProductPrototype.DbAccess/Data/ProductDbContext.cs
+@@ -13,6 +13,9 @@ public sealed class ProductDbContext(DbContextOptions<ProductDbContext> options)
+     public DbSet<SpecificationAttributeOption> SpecificationAttributeOptions => Set<SpecificationAttributeOption>();
+     public DbSet<ProductSpecificationAttribute> ProductSpecificationAttributes => Set<ProductSpecificationAttribute>();
+ 
++    public DbSet<Picture> Pictures => Set<Picture>();
++    public DbSet<ProductPicture> ProductPictures => Set<ProductPicture>();
++
+     public DbSet<ProductAttribute> ProductAttributes => Set<ProductAttribute>();
+     public DbSet<ProductAttributeMapping> ProductAttributeMappings => Set<ProductAttributeMapping>();
+     public DbSet<ProductAttributeValue> ProductAttributeValues => Set<ProductAttributeValue>();
+diff --git a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+index 3b26d3e..0c6d9b4 100644
+--- a/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
++++ b/ProductPrototype.DbAccess/Extraction/HtmlPageParser.cs
+@@ -22,6 +22,7 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
+ 
+         var shortDescription = doc.Text("ShortDescription");
++        var imagePath = doc.Node("ProductImage")?.GetAttributeValue("src", null);   // read before the swatches are replaced
+ 
+         // 2. Then put placeholders into this call's own copy of the page, so FullDescription can be rendered by the store.
+         SetHtml(doc.Node("ProductTitle"), "{product-header-title}");
+@@ -31,7 +32,7 @@ public sealed class HtmlPageParser(ExtractionConfig config)
+         var fullDescription = doc.Html("FullDescription")
+             ?? throw new InvalidDataException($"Product block not found ({config.GetXPath("FullDescription")}).");
+ 
+-        return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
++        return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription, string.IsNullOrWhiteSpace(imagePath) ? null : imagePath.Trim());
+     }
+     /// <summary>
+     /// Parse the page's HTML and return the variant info.
+diff --git a/ProductPrototype.DbAccess/Extraction/ParentInfo.cs b/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+index f723d7b..ff8ade7 100644
+--- a/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
++++ b/ProductPrototype.DbAccess/Extraction/ParentInfo.cs
+@@ -1,7 +1,7 @@
+ namespace ProductPrototype.DbAccess.Extraction;
+ 
+-/// <summary>What the parser found on one page. Plain values only, no database types.</summary>
+-public sealed record ParentInfo(string Source, string Name, string Sku, string? ShortDescription, string FullDescription);
++/// <summary>What the parser found on one page. Plain values only, no database types. ImagePath is the src of the main product image, if the page has one.</summary>
++public sealed record ParentInfo(string Source, string Name, string Sku, string? ShortDescription, string FullDescription, string? ImagePath = null);
+ /// <summary>
+ /// A variant (or an associated product) of the page. Index and ParentIndex are temporary keys:
+ /// the position on the page. After the save they are replaced by the real database Ids.
+diff --git a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+index c143eec..b0c2eda 100644
+--- a/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
++++ b/ProductPrototype.DbAccess/Extraction/ProductImporter.cs
+@@ -1,4 +1,5 @@
+ using ProductPrototype.DbAccess.Data;
++using ProductPrototype.DbAccess.Data.Models;
+ using ProductPrototype.DbAccess.Extraction.Steps;
+ using System.Text.Json.Serialization;
+ 
+@@ -10,7 +11,7 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
+ public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null, IReadOnlyList<string>? Warnings = null);
+ 
+ /// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
+-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep productStep, SpecificationStep specificationStep, AttributeStep attributeStep)
++public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep productStep, SpecificationStep specificationStep, AttributeStep attributeStep, PictureStep pictureStep)
+ {
+     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
+     {
+@@ -72,11 +73,17 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db,
+         var relatedChanged = await productStep.RunRelatedProductsAsync(variantInfos, variants, ct);
+         changed |= variantsChanged | relatedChanged;
+ 
+-        // // 3. Pictures belong to the parent.
+-        // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
+-
+-        //// 4. Image files, only when CheckImages is on.
+-        // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
++        // 5b. Picture records (database only): the parent is named after the product, each variant after the product and its SKU.
++        // The image files are copied and renamed by another part of the app.
++        if (parent.ImagePath != null)
++        {
++            var targets = new List<(Product Product, string SeoFilename)> { (product, PictureStep.SeoFilename(parent.Name)) };
++            targets.AddRange(variantInfos.Where(v => !v.IsAssociated).Select(v => (variants[v.Index], PictureStep.SeoFilename(parent.Name, v.Sku))));
++            var (picturesChanged, pictureWarning) = await pictureStep.RunAsync(targets, parent.ImagePath, ct);
++            changed |= picturesChanged;
++            if (pictureWarning != null) warnings.Add(pictureWarning);
++        }
++        else warnings.Add("No main product image found on the page; no picture records created.");
+ 
+         // 6. The second column of each variant (e.g. "Wall Mount") is an option of the TableColumn1 attribute, mapped back to the variant.
+         var tableTexts = variantInfos.Where(v => v.Specification != null && !v.IsAssociated).Select(v => v.Specification!).ToList();
+diff --git a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+index 13952ec..8738715 100644
+--- a/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
++++ b/ProductPrototype.DbAccess/Extraction/ServiceCollectionExtensions.cs
+@@ -17,6 +17,7 @@ public static class ServiceCollectionExtensions
+         services.AddScoped<SpecificationStep>();
+         services.AddScoped<ProductStep>();
+         services.AddScoped<AttributeStep>();
++        services.AddScoped<PictureStep>();
+ 
+         // services.AddScoped<VariantStep>();   // next
+         return services;
+diff --git a/ProductPrototype.DbAccess/Extraction/Steps/PictureStep.cs b/ProductPrototype.DbAccess/Extraction/Steps/PictureStep.cs
+new file mode 100644
+index 0000000..697e707
+--- /dev/null
++++ b/ProductPrototype.DbAccess/Extraction/Steps/PictureStep.cs
+@@ -0,0 +1,74 @@
++﻿using Microsoft.EntityFrameworkCore;
++using ProductPrototype.DbAccess.Data;
++using ProductPrototype.DbAccess.Data.Models;
++using System.Text.RegularExpressions;
++
++namespace ProductPrototype.DbAccess.Extraction.Steps;
++
++/// <summary>
++/// The picture records of a page: Picture (found by SeoFilename, the missing ones created) -> Product_Picture_Mapping.
++/// Only the database is touched; the image files are copied and renamed by another part of the app.
++/// </summary>
++public sealed class PictureStep(ProductDbContext db)
++{
++    private static readonly Dictionary<string, string> MimeByExtension = new(StringComparer.OrdinalIgnoreCase)
++    {
++        [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".png"] = "image/png", [".gif"] = "image/gif",
++        [".webp"] = "image/webp", [".svg"] = "image/svg+xml", [".bmp"] = "image/bmp", [".tif"] = "image/tiff", [".tiff"] = "image/tiff",
++    };
++
++    /// <summary>"Park Bench | 6' Length" -> "park-bench-6-length": lower case, letters and digits only, one dash between words.</summary>
++    public static string Slug(string text) =>
++        Regex.Replace(text.ToLowerInvariant(), "[^a-z0-9]+", "-").Trim('-');
++
++    /// <summary>SEO filename of a product picture: the page's product name, plus the variant SKU for a variant.</summary>
++    public static string SeoFilename(string productName, string? variantSku = null) =>
++        variantSku == null ? Slug(productName) : $"{Slug(productName)}-{Slug(variantSku)}";
++
++    /// <summary>
++    /// One picture per target (product + SEO filename) and one Product_Picture_Mapping between them.
++    /// The source image path from the page goes to VirtualPath. Returns false (and a warning) when the extension is not an image.
++    /// </summary>
++    public async Task<(bool Changed, string? Warning)> RunAsync(
++        IReadOnlyList<(Product Product, string SeoFilename)> targets, string imagePath, CancellationToken ct)
++    {
++        if (targets.Count == 0) return (false, null);
++
++        var extension = Path.GetExtension(imagePath.Split('?')[0]);
++        if (!MimeByExtension.TryGetValue(extension, out var mimeType))
++            return (false, $"Picture skipped: '{imagePath}' is not a known image type.");
++
++        // 1. Pictures: found by SEO filename (one query), the missing ones created.
++        var names = targets.Select(t => t.SeoFilename).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
++        var pictures = new Dictionary<string, Picture>(StringComparer.OrdinalIgnoreCase);
++        foreach (var picture in await db.Pictures.Where(p => p.SeoFilename != null && names.Contains(p.SeoFilename)).OrderBy(p => p.Id).ToListAsync(ct))
++            pictures.TryAdd(picture.SeoFilename!, picture);   // the first one wins if the database holds duplicates
++
++        var changed = false;
++        foreach (var name in names.Where(n => !pictures.ContainsKey(n)))
++        {
++            var picture = new Picture { MimeType = mimeType, SeoFilename = name, IsNew = false, VirtualPath = imagePath };
++            db.Pictures.Add(picture);
++            pictures[name] = picture;
++            changed = true;
++        }
++        if (changed) await db.SaveChangesAsync(ct);   // new pictures get their Ids here
++
++        // 2. Mappings: a product gets a picture once.
++        var productIds = targets.Select(t => t.Product.Id).Distinct().ToList();
++        var existing = (await db.ProductPictures.Where(m => productIds.Contains(m.ProductId)).Select(m => new { m.ProductId, m.PictureId }).ToListAsync(ct))
++            .Select(m => (m.ProductId, m.PictureId)).ToHashSet();
++
++        var mappingsChanged = false;
++        foreach (var (product, name) in targets)
++        {
++            var pictureId = pictures[name].Id;
++            if (!existing.Add((product.Id, pictureId))) continue;
++            db.ProductPictures.Add(new ProductPicture { ProductId = product.Id, PictureId = pictureId, DisplayOrder = 0 });
++            mappingsChanged = true;
++        }
++        if (mappingsChanged) await db.SaveChangesAsync(ct);
++
++        return (changed | mappingsChanged, null);
++    }
++}
+-- 
+2.43.0
+
