@@ -18,6 +18,14 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ProductStep>();
         services.AddScoped<AttributeStep>();
         services.AddScoped<PictureStep>();
+        services.AddSingleton<PageStructureCheck>();
+        services.AddSingleton(sp => new PageLoader(sp.GetRequiredService<ExtractionConfig>(),
+            new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })   // a redirect could leave the allowed host
+            {
+                Timeout = TimeSpan.FromSeconds(30),
+                MaxResponseContentBufferSize = 5_000_000,
+                DefaultRequestHeaders = { { "User-Agent", "ProductPrototype/1.0" } }
+            }));
 
         // services.AddScoped<VariantStep>();   // next
         return services;

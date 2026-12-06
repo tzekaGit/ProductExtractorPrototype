@@ -11,13 +11,20 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
 public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null, IReadOnlyList<string>? Warnings = null);
 
 /// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep productStep, SpecificationStep specificationStep, AttributeStep attributeStep, PictureStep pictureStep)
+public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep productStep, SpecificationStep specificationStep, AttributeStep attributeStep, PictureStep pictureStep, PageLoader loader, PageStructureCheck structureCheck)
 {
     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
     {
-        var name = Path.GetFileName(page);   // drops any folder part, so the query string can't leave the folder
+        var isUrl = PageLoader.IsUrl(page);
+        var name = isUrl ? page : Path.GetFileName(page);   // drops any folder part, so the query string can't leave the folder
         try
         {
+            if (isUrl)
+            {
+                var (html, source) = await loader.LoadUrlAsync(page, ct);   // only hosts of AllowedPageHosts
+                return await ImportHtmlAsync(html, source, update, ct);
+            }
+
             var candidates = name.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
                 ? new[] { name }
                 : new[] { name + ".htm", name + ".html" };
@@ -25,7 +32,7 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
             var file = candidates.Select(c => Path.Combine(folder, c)).FirstOrDefault(File.Exists)
                 ?? throw new FileNotFoundException($"{name} not found in {folder}");
 
-            return await ImportFileAsync(file, update, ct);
+            return await ImportHtmlAsync(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file), update, ct);
         }
         catch (Exception ex)
         {
@@ -34,9 +41,14 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         }
     }
 
-    private async Task<ImportResult> ImportFileAsync(string file, bool update, CancellationToken ct)
+    private async Task<ImportResult> ImportHtmlAsync(string html, string source, bool update, CancellationToken ct)
     {
-        var doc = parser.Load(await File.ReadAllTextAsync(file, ct), Path.GetFileName(file));
+        var doc = parser.Load(html, source);
+
+        // 0. Is the page built the way the XPaths expect? Checked on the untouched page: the parser edits its copy of it.
+        var report = structureCheck.Check(doc);
+        if (!report.IsValid) throw new InvalidDataException(report.Describe());
+
         // 1. Read before the database is touched: a view-source file or a missing title fails here.
         var parent = parser.ParseParent(doc);
 
@@ -68,6 +80,7 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
 
         // 4. Variants and associated products in one batch; ByIndex turns the temporary page keys into the saved products.
         var (variants, variantsChanged, warnings) = await productStep.RunVariantsAsync(variantInfos, product, update, ct);
+        warnings.AddRange(report.Warnings.Select(w => $"Optional tag not found: {w.Name} ({w.XPath})"));
 
         // 5. Each associated product is linked to the variant it follows.
         var relatedChanged = await productStep.RunRelatedProductsAsync(variantInfos, variants, ct);
