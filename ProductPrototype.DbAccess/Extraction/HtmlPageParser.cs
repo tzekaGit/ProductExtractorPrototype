@@ -22,6 +22,7 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         if (name.Length == 0) throw new InvalidDataException("Product title is empty.");
 
         var shortDescription = doc.Text("ShortDescription");
+        var imagePath = doc.Node("ProductImage")?.GetAttributeValue("src", null);   // read before the swatches are replaced
 
         // 2. Then put placeholders into this call's own copy of the page, so FullDescription can be rendered by the store.
         SetHtml(doc.Node("ProductTitle"), "{product-header-title}");
@@ -31,7 +32,7 @@ public sealed class HtmlPageParser(ExtractionConfig config)
         var fullDescription = doc.Html("FullDescription")
             ?? throw new InvalidDataException($"Product block not found ({config.GetXPath("FullDescription")}).");
 
-        return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription);
+        return new ParentInfo(doc.Source, name, name.Replace(' ', '_'), shortDescription, fullDescription, string.IsNullOrWhiteSpace(imagePath) ? null : imagePath.Trim());
     }
     /// <summary>
     /// Parse the page's HTML and return the variant info.

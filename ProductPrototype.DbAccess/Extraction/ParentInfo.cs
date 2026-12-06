@@ -1,7 +1,7 @@
 namespace ProductPrototype.DbAccess.Extraction;
 
-/// <summary>What the parser found on one page. Plain values only, no database types.</summary>
-public sealed record ParentInfo(string Source, string Name, string Sku, string? ShortDescription, string FullDescription);
+/// <summary>What the parser found on one page. Plain values only, no database types. ImagePath is the src of the main product image, if the page has one.</summary>
+public sealed record ParentInfo(string Source, string Name, string Sku, string? ShortDescription, string FullDescription, string? ImagePath = null);
 /// <summary>
 /// A variant (or an associated product) of the page. Index and ParentIndex are temporary keys:
 /// the position on the page. After the save they are replaced by the real database Ids.

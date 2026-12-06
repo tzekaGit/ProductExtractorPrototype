@@ -4,6 +4,7 @@
     "ProductTitle": "//div[@class='productHeaderTitle']/h1",
     "ShortDescription": "(//div[@id='product']//p[contains(concat(' ', normalize-space(@class), ' '), ' justify ')])[1]",
     "FullDescription": "//div[@id='product']",
+    "ProductImage": "(//div[@id='product']//div[@class='leftR']/a/img)[1]", // the main product image, e.g. /Images/940S-P6-001-M.jpg
     "ColorSwatchImages": "//div[@id='product']//img[contains(@src, '-CC-') or contains(@src, '-BT-')]",
     "GroupHeaders": "//div[@id='pricing']/table[starts-with(@class, 'pt')]//td[@class='item']//h2",
     "VariantTables": "//div[@id='pricing']/table[not(contains(concat(' ', normalize-space(@class), ' '), ' hiddenModels '))]",

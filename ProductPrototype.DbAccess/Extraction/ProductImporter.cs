@@ -1,4 +1,5 @@
 using ProductPrototype.DbAccess.Data;
+using ProductPrototype.DbAccess.Data.Models;
 using ProductPrototype.DbAccess.Extraction.Steps;
 using System.Text.Json.Serialization;
 
@@ -10,7 +11,7 @@ public enum ImportStatus { Created, Updated, Unchanged, AlreadyExists, Failed }
 public sealed record ImportResult(string File, string? Name, string? Sku, ImportStatus Status, string? Error = null, IReadOnlyList<string>? Warnings = null);
 
 /// <summary>Imports one saved HTML page: parse it, then run the import steps in one transaction.</summary>
-public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep productStep, SpecificationStep specificationStep, AttributeStep attributeStep)
+public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, ProductStep productStep, SpecificationStep specificationStep, AttributeStep attributeStep, PictureStep pictureStep)
 {
     public async Task<ImportResult> ImportAsync(string folder, string page, bool update = false, CancellationToken ct = default)
     {
@@ -72,11 +73,17 @@ public sealed class ProductImporter(HtmlPageParser parser, ProductDbContext db, 
         var relatedChanged = await productStep.RunRelatedProductsAsync(variantInfos, variants, ct);
         changed |= variantsChanged | relatedChanged;
 
-        // // 3. Pictures belong to the parent.
-        // changed |= await pictureStep.RunAsync(product, parent.ImageUrls, ct);
-
-        //// 4. Image files, only when CheckImages is on.
-        // changed |= await imageFileStep.RunAsync(parent.ImageUrls.Concat(parent.DescriptionImages), ct);
+        // 5b. Picture records (database only): the parent is named after the product, each variant after the product and its SKU.
+        // The image files are copied and renamed by another part of the app.
+        if (parent.ImagePath != null)
+        {
+            var targets = new List<(Product Product, string SeoFilename)> { (product, PictureStep.SeoFilename(parent.Name)) };
+            targets.AddRange(variantInfos.Where(v => !v.IsAssociated).Select(v => (variants[v.Index], PictureStep.SeoFilename(parent.Name, v.Sku))));
+            var (picturesChanged, pictureWarning) = await pictureStep.RunAsync(targets, parent.ImagePath, ct);
+            changed |= picturesChanged;
+            if (pictureWarning != null) warnings.Add(pictureWarning);
+        }
+        else warnings.Add("No main product image found on the page; no picture records created.");
 
         // 6. The second column of each variant (e.g. "Wall Mount") is an option of the TableColumn1 attribute, mapped back to the variant.
         var tableTexts = variantInfos.Where(v => v.Specification != null && !v.IsAssociated).Select(v => v.Specification!).ToList();
